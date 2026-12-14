@@ -164,3 +164,15 @@ button.pill svg.i { width: 20px; height: 20px; }
 .mini-big.small { font-size: 28px; }
 .mini h2.mini-title { margin: 0; font-size: 18px; }
 .mini .hint { margin-top: 4px; }
+
+#pair-panel { margin-bottom: 16px; }
+#pair-code { width: 128px; }
+#pair-status + .row, #pair-status + .row[hidden] + button { margin-top: 12px; }
+#paired-devices { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; }
+#paired-devices:empty { display: none; }
+
+.power-fields { display: grid; gap: 12px; min-width: 0; margin: 12px 0; padding: 0; border: 0; }
+.power-fields label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.power-fields input { min-width: 0; max-width: 100%; }
+.power-fields input[type="number"] { width: 96px; }
+.power-fields input[type="checkbox"] { width: 20px; min-height: 20px; accent-color: var(--text); }

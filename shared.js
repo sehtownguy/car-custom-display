@@ -12,7 +12,7 @@
   // Bumped whenever the messages the two pages send each other change
   // shape. A remote and a screen on different versions refuse to link and
   // say "reload both pages" instead of misbehaving.
-  CS.PROTOCOL = 3;
+  CS.PROTOCOL = 4;
   CS.ROOM_PREFIX = 'alpas-carscreen-room-';
   CS.HEARTBEAT_MS = 2000;
   CS.SILENCE_MS = 5000;
@@ -24,6 +24,11 @@
   CS.MAX_PICTURE_BYTES = 15 * 1024 * 1024;
   CS.CHUNK_BYTES = 64 * 1024;
   CS.PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+  CS.trustedFrame = function () {
+    try { return window.top.origin === window.origin; }
+    catch (error) { return false; }
+  };
 
   // ---- Storage: one small key to value table in IndexedDB ----------------
   var dbPromise = null;
@@ -96,14 +101,116 @@
     return crypto.subtle.digest('SHA-256', bytes).then(function (hash) { return hex(new Uint8Array(hash)); });
   };
 
-  // Where the screen and its remotes meet. There is no pairing: every copy
-  // of this site has exactly one screen, and any device that opens the
-  // site's remote page controls it. The meeting address is worked out from
-  // the site's own address, so two people's copies never cross.
-  // Keep your own copy's address to yourself.
+  // The site address locates the screen. The pairing handshake authorizes it.
   CS.roomId = function () {
-    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.origin))
+    var directory = new URL('.', document.baseURI);
+    var address = directory.pathname === '/' ? directory.origin : directory.href;
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(address))
       .then(function (hash) { return CS.ROOM_PREFIX + hex(new Uint8Array(hash)).slice(0, 32); });
+  };
+
+  CS.pairingCode = function () {
+    var value = new Uint32Array(1);
+    do { crypto.getRandomValues(value); } while (value[0] >= 4294000000);
+    return String(value[0] % 1000000).padStart(6, '0');
+  };
+
+  // The ordered DTLS fingerprints distinguish this channel from two
+  // channels stitched together by a signaling intermediary.
+  CS.channelBinding = function (conn, isScreen) {
+    var pc = conn.peerConnection;
+    function fingerprint(description) {
+      var match = description && /^a=fingerprint:sha-256 ((?:[0-9a-f]{2}:){31}[0-9a-f]{2})\r?$/im.exec(description.sdp);
+      if (!match) throw new Error('Missing DTLS fingerprint.');
+      return match[1].toLowerCase();
+    }
+    var local = fingerprint(pc.localDescription);
+    var remote = fingerprint(pc.remoteDescription);
+    return isScreen ? local + '|' + remote : remote + '|' + local;
+  };
+
+  CS.pairingCheck = async function (binding) {
+    var digest = await CS.fingerprint(new TextEncoder().encode(binding));
+    return digest.slice(0, 16).match(/.{4}/g).join(' ');
+  };
+
+  CS.validToken = function (value, length) {
+    return typeof value === 'string' && value.length === length && /^[0-9a-f]+$/.test(value);
+  };
+
+  async function proofKey(secret) {
+    var bytes = Uint8Array.from(secret.match(/../g), function (byte) { return parseInt(byte, 16); });
+    return crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  }
+
+  function transcript(role, room, id, binding, challenge, nonce) {
+    return new TextEncoder().encode(JSON.stringify([CS.PROTOCOL, role, room, id, binding, challenge, nonce]));
+  }
+
+  CS.signLink = async function (secret, ...context) {
+    return hex(new Uint8Array(await crypto.subtle.sign('HMAC', await proofKey(secret), transcript(...context))));
+  };
+
+  CS.verifyLink = async function (secret, proof, ...context) {
+    if (!CS.validToken(proof, 64)) return false;
+    var bytes = Uint8Array.from(proof.match(/../g), function (byte) { return parseInt(byte, 16); });
+    return crypto.subtle.verify('HMAC', await proofKey(secret), bytes, transcript(...context));
+  };
+
+  CS.peerOptions = function (turn) {
+    var options = { debug: 0 };
+    if (turn) {
+      options.config = { iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: turn.url, username: turn.username, credential: turn.credential },
+      ] };
+    }
+    return options;
+  };
+
+  CS.setupRelay = function (saved) {
+    var form = document.getElementById('relay-form');
+    var status = document.getElementById('relay-status');
+    if (saved) {
+      form.elements.url.value = saved.url;
+      form.elements.username.value = saved.username;
+      form.elements.credential.value = saved.credential;
+    }
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      var url = form.elements.url.value.trim();
+      if (url && !/^turns?:[^\s/?#]+(?:\?transport=(?:udp|tcp))?$/i.test(url)) {
+        status.textContent = 'Enter a TURN or TURNS URL.';
+        return;
+      }
+      try {
+        if (url) await CS.set('network.turn', { url: url, username: form.elements.username.value, credential: form.elements.credential.value });
+        else await CS.del('network.turn');
+        location.reload();
+      } catch (error) { status.textContent = 'Could not save relay settings.'; }
+    });
+  };
+
+  CS.defaultPower = function () {
+    return { brightness: 100, night: false, nightStart: '20:00', nightEnd: '07:00',
+      nightBrightness: 25, inactivity: 0, blankOnLoss: false, tripMinutes: 0 };
+  };
+
+  CS.validPower = function (power) {
+    function whole(value, max) { return Number.isInteger(value) && value >= 0 && value <= max; }
+    function time(value) { return typeof value === 'string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value); }
+    return power && whole(power.brightness, 100) && whole(power.nightBrightness, 100)
+      && whole(power.inactivity, 1440) && whole(power.tripMinutes, 1440)
+      && typeof power.night === 'boolean' && typeof power.blankOnLoss === 'boolean'
+      && time(power.nightStart) && time(power.nightEnd);
+  };
+
+  CS.stageBrightness = function (power, now) {
+    var time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    var night = power.nightStart < power.nightEnd
+      ? time >= power.nightStart && time < power.nightEnd
+      : time >= power.nightStart || time < power.nightEnd;
+    return power.night && night ? Math.min(power.brightness, power.nightBrightness) : power.brightness;
   };
 
   CS.validSeconds = function (n, min) {
@@ -144,10 +251,13 @@
     return peerConnection.getStats().then(function (stats) {
       var pair = null;
       var byId = {};
+      var selectedId;
       stats.forEach(function (s) {
         byId[s.id] = s;
+        if (s.type === 'transport' && s.selectedCandidatePairId) selectedId = s.selectedCandidatePairId;
         if (s.type === 'candidate-pair' && s.state === 'succeeded' && (s.nominated || s.selected)) pair = s;
       });
+      pair = byId[selectedId] || pair;
       if (!pair) return 'unknown';
       var a = (byId[pair.localCandidateId] || {}).candidateType;
       var b = (byId[pair.remoteCandidateId] || {}).candidateType;

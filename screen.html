@@ -78,7 +78,18 @@
       <section class="card address-card" aria-labelledby="addr-title">
         <h2 id="addr-title">Open this on your phone</h2>
         <p class="address" id="remote-address"></p>
-        <p class="hint">Anyone who opens that address can control this screen, so keep it to yourself.</p>
+        <p class="hint">Keep this address private. Only paired controllers can send commands.</p>
+      </section>
+
+      <section class="card" aria-labelledby="pair-title">
+        <h2 id="pair-title">Pair a controller</h2>
+        <p id="pair-status" class="hint" role="status">Codes last five minutes.</p>
+        <div class="row">
+          <button type="button" id="pair-start" disabled>Generate code</button>
+          <button type="button" id="pair-approve" hidden>Confirm match</button>
+          <button type="button" id="pair-cancel" hidden>Cancel pairing</button>
+        </div>
+        <ul id="paired-devices" aria-label="Paired controllers"></ul>
       </section>
 
       <div class="pair">
@@ -97,6 +108,17 @@
         </section>
       </div>
 
+          <details class="card">
+            <summary>Optional TURN relay</summary>
+            <form id="relay-form" class="power-fields">
+              <p class="hint">Use the same relay on both devices. Leave the URL blank to use PeerJS defaults.</p>
+              <label>TURN URL <input name="url" type="text" placeholder="turns:relay.example:443?transport=tcp" autocapitalize="none" spellcheck="false"></label>
+              <label>Username <input name="username" type="text" autocapitalize="none" autocomplete="off"></label>
+              <label>Password <input name="credential" type="password" autocomplete="off"></label>
+              <button type="submit">Save and reconnect</button>
+              <p id="relay-status" class="hint" role="status"></p>
+            </form>
+          </details>
       <section class="card" aria-labelledby="ready-title">
         <h2 id="ready-title">Before you go</h2>
         <p id="route-line" class="hint"></p>
@@ -113,6 +135,7 @@
 <script>
 (function () {
   'use strict';
+  if (!window.CS || !CS.trustedFrame()) return;
 
   var stage = document.getElementById('stage');
   var textEl = document.getElementById('text');
@@ -129,6 +152,11 @@
   var library = null;
   var settings = null;
   var roomId = '';       // where remotes find this screen, from the site address
+  var turn = null;
+  var power = CS.defaultPower();
+  var standby = false;
+  var lastActivity = Date.now();
+  var tripEnds = 0;
   var current = null;    // { itemId, expiresAt }
   var seq = 0;
   var storage = 'loading';   // loading | ready | failed
@@ -137,6 +165,7 @@
   // ---- Stage: the same layout engine as before ---------------------------
   var clearTimer = null;
   var pendingTimer = null;
+  var finishDraw = null;
   var PENDING_MAX_MS = 1500;
   var PAD = 8;        // matches #stage padding
   var GAP_STACK = 8;  // matches #stage gap
@@ -147,7 +176,7 @@
 
   function blankStage() {
     clearTimeout(clearTimer);
-    clearTimeout(pendingTimer);
+    if (finishDraw) finishDraw();
     textEl.hidden = true;
     imageEl.hidden = true;
     textEl.textContent = '';
@@ -264,10 +293,12 @@
       stage.classList.add('pending');
       var done = function () {
         clearTimeout(pendingTimer);
+        finishDraw = null;
         stage.classList.remove('pending');
         resolve();
       };
       // On a slow load, show the words anyway rather than a blank screen.
+      finishDraw = done;
       pendingTimer = setTimeout(done, PENDING_MAX_MS);
       imageEl.onload = function () { fitText(); done(); };
       imageEl.onerror = function () { imageEl.hidden = true; fitText(); done(); };
@@ -326,12 +357,13 @@
 
   function scheduleAuto() {
     clearTimeout(autoTimer);
-    if (settings.autoState !== 'on') return;
+    if (standby || (power.blankOnLoss && !welcomedCount()) || settings.autoState !== 'on') return;
     autoTimer = setTimeout(autoTick, settings.autoSeconds * 1000);
   }
 
   function autoTick() {
-    if (settings.autoState !== 'on') return;
+    if (standby || (power.blankOnLoss && !welcomedCount()) || settings.autoState !== 'on') return;
+    if (pairing && !setupEl.hidden) { scheduleAuto(); return; }
     var order = library.order;
     if (order.length > 0) {
       var next = order[(order.indexOf(lastAutoId) + 1) % order.length];
@@ -345,6 +377,31 @@
     return CS.set('settings', next).then(function () { settings = next; });
   }
 
+  function applyBrightness() {
+    stage.style.filter = 'brightness(' + CS.stageBrightness(power, new Date()) + '%)';
+  }
+
+  function enterStandby() {
+    standby = true;
+    setupEl.hidden = true;
+    clearTimeout(autoTimer);
+    clearNow();
+  }
+
+  function checkPower() {
+    if (!settings) return;
+    applyBrightness();
+    var now = Date.now();
+    var expiredTrip = tripEnds && now >= tripEnds;
+    if (expiredTrip) tripEnds = 0;
+    var idle = setupEl.hidden && power.inactivity && now - lastActivity >= power.inactivity * 60000;
+    if (expiredTrip || (!standby && idle)) {
+      enterStandby();
+      broadcastState();
+    }
+  }
+  setInterval(checkPower, 1000);
+
   // ---- Requests from a welcomed remote -----------------------------------
   // Each request has an id made by the remote. An id seen before gets the
   // first answer again instead of acting twice. Cleared by eviction (oldest
@@ -355,7 +412,9 @@
   // An upload in progress: ref -> { type, size, count, chunks, at }.
   // Memory only; a dropped link or a reload throws it away and the remote
   // shows the save as failed.
-  var uploads = new Map();
+  var uploads = new Map(); // link -> one pending upload
+  var UPLOAD_LIMIT = 4;
+  var UPLOAD_IDLE_MS = 60000;
   var recentUploads = new Map(); // ref -> time stored, so a sweep spares it
   var HEX64 = /^[0-9a-f]{64}$/;
 
@@ -461,7 +520,7 @@
     return commit({ order: library.order.filter(function (x) { return x !== id; }), items: items }, requestId);
   }
 
-  function pictureOp(op, args) {
+  function pictureOp(entry, op, args) {
     var ref = String(args.ref || '');
     if (!HEX64.test(ref)) return fail('That picture did not arrive whole. Try again.');
     if (op === 'has_picture') {
@@ -481,19 +540,23 @@
       if (!Number.isInteger(args.size) || args.size < 1 || args.size > CS.MAX_PICTURE_BYTES) {
         return fail('That picture is too big. The most is 15MB.');
       }
-      uploads.set(ref, { type: args.type, size: args.size, count: Math.ceil(args.size / CS.CHUNK_BYTES), chunks: [], at: Date.now() });
+      if (!uploads.has(entry) && uploads.size >= UPLOAD_LIMIT) return fail('The screen is busy receiving pictures. Try again.');
+      uploads.set(entry, { ref: ref, type: args.type, size: args.size,
+        count: Math.ceil(args.size / CS.CHUNK_BYTES), chunks: [], at: performance.now() });
       return Promise.resolve();
     }
-    var up = uploads.get(ref);
-    if (!up) return fail('The screen lost track of that upload. Save again.');
+    var up = uploads.get(entry);
+    if (!up || up.ref !== ref) return fail('The screen lost track of that upload. Save again.');
     if (op === 'pic_chunk') {
       var i = args.i;
       // The link may hand the bytes over as a plain buffer or as a view on one.
       var piece = args.bytes;
       if (ArrayBuffer.isView(piece)) piece = piece.buffer.slice(piece.byteOffset, piece.byteOffset + piece.byteLength);
-      if (!Number.isInteger(i) || i < 0 || i >= up.count || !(piece instanceof ArrayBuffer) || piece.byteLength > CS.CHUNK_BYTES) {
+      var expected = Math.min(CS.CHUNK_BYTES, up.size - i * CS.CHUNK_BYTES);
+      if (!Number.isInteger(i) || i < 0 || i >= up.count || !(piece instanceof ArrayBuffer) || piece.byteLength !== expected) {
         return fail('A piece of the picture arrived damaged. Save again.');
       }
+      up.at = performance.now();
       up.chunks[i] = piece; // the same piece sent twice just lands in the same slot
       return Promise.resolve();
     }
@@ -511,20 +574,47 @@
       if (print !== ref) return fail('The picture arrived damaged. Save again.');
       return CS.set('pic:' + ref, { type: up.type, bytes: whole.buffer });
     }).then(function () {
-      uploads.delete(ref);
+      uploads.delete(entry);
       recentUploads.set(ref, Date.now());
     });
   }
 
-  function act(op, args, requestId) {
+  function act(entry, op, args, requestId) {
     args = args || {};
     if (op === 'save_item') return saveItem(args, requestId);
     if (op === 'delete_item') return deleteItem(args, requestId);
     if (op === 'has_picture' || op === 'get_picture' || op === 'pic_begin' || op === 'pic_chunk' || op === 'pic_end') {
-      return pictureOp(op, args);
+      return pictureOp(entry, op, args);
     }
     if (op === 'show') {
-      return showItem(String(args.itemId || '')).then(scheduleAuto);
+      var itemId = String(args.itemId || '');
+      if (!Object.prototype.hasOwnProperty.call(library.items, itemId)) return fail('That message is no longer on the screen.');
+      standby = false;
+      lastActivity = Date.now();
+      return showItem(itemId).then(scheduleAuto);
+    }
+    if (op === 'set_power') {
+      if (!CS.validPower(args)) return fail('Check the display settings.');
+      return CS.set('display.power', args).then(function () {
+        power = args;
+        lastActivity = Date.now();
+        applyBrightness();
+      });
+    }
+    if (op === 'set_standby') {
+      if (typeof args.enabled !== 'boolean') return fail('Invalid standby setting.');
+      if (args.enabled) enterStandby();
+      else {
+        standby = false;
+        lastActivity = Date.now();
+        scheduleAuto();
+      }
+      return Promise.resolve();
+    }
+    if (op === 'set_trip') {
+      if (typeof args.enabled !== 'boolean' || (args.enabled && !power.tripMinutes)) return fail('Set a trip duration first.');
+      tripEnds = args.enabled ? Date.now() + power.tripMinutes * 60000 : 0;
+      return Promise.resolve();
     }
     if (op === 'clear') {
       // Clear also stops auto next, so the screen stays black.
@@ -555,26 +645,30 @@
     return Promise.reject(new Error('This screen does not know that action. Reload both pages.'));
   }
 
+  var requestQueue = Promise.resolve();
   function handleRequest(entry, msg) {
-    var id = String(msg.id || '');
-    var op = String(msg.op || '');
-    if (!id || id.length > 64) return;
-    if (answered.has(id)) { send(entry, answered.get(id)); return; }
+    if (!links.has(entry) || entry.phase !== 'welcomed' || revoking.has(entry.deviceId)) return;
+
+    var id = msg.id;
+    var op = msg.op;
+    if (!CS.validToken(id, 32) || typeof op !== 'string' || op.length > 32) return;
+    var answerKey = entry.deviceId + ':' + id;
+    if (answered.has(answerKey)) { send(entry, answered.get(answerKey)); return; }
     // A change already saved before a reload is answered "done" again
     // rather than applied a second time.
-    if ((library.applied || []).indexOf(id) >= 0) {
+    if ((library.applied || []).indexOf(answerKey) >= 0) {
       send(entry, { t: 'res', id: id, ok: true, state: snapshot() });
       return;
     }
-    act(op, msg.args, id).then(function (data) {
+    return Promise.resolve().then(function () { return act(entry, op, msg.args, answerKey); }).then(function (data) {
       return { t: 'res', id: id, ok: true, data: data || null, state: snapshot() };
     }, function (e) {
       return { t: 'res', id: id, ok: false, code: e.code || '', error: e.message || 'The screen could not do that.', state: snapshot() };
     }).then(function (res) {
       // Picture pieces and picture reads are safe to repeat and would
       // crowd everything else out of the memory of answers.
-      if (op !== 'pic_chunk' && op !== 'get_picture') {
-        answered.set(id, res);
+      if (op !== 'pic_chunk' && op !== 'get_picture' && op !== 'pic_begin') {
+        answered.set(answerKey, res);
         if (answered.size > 200) answered.delete(answered.keys().next().value);
       }
       send(entry, res);
@@ -583,8 +677,7 @@
   }
 
   // ---- Links to remotes --------------------------------------------------
-  // Each link is "new" until it says hello with a matching version, then
-  // "welcomed". Nothing else is accepted before that.
+  // Only a channel that has proved possession of a paired device key can use the display.
   var links = new Set();
 
   function welcomedCount() {
@@ -599,6 +692,9 @@
       seq: seq,
       now: current ? { itemId: current.itemId, remainingMs: current.expiresAt - Date.now(), totalMs: current.totalMs } : null,
       settings: settings,
+      power: power,
+      standby: standby,
+      tripRemaining: Math.max(0, tripEnds - Date.now()),
       libraryVersion: library.version,
       remotes: welcomedCount(),
     };
@@ -614,55 +710,224 @@
     renderSetup();
   }
 
+  var devices = new Map();
+  var revoking = new Set();
+  var pairing = null;
+  var pairStart = document.getElementById('pair-start');
+  var pairApprove = document.getElementById('pair-approve');
+  var pairCancel = document.getElementById('pair-cancel');
+  var savingPair = false;
+  var pairStatus = document.getElementById('pair-status');
+
+  function validPairing() {
+    return pairing && Date.now() < pairing.expires && performance.now() < pairing.deadline;
+  }
+
+  function renderDevices() {
+    var list = document.getElementById('paired-devices');
+    list.replaceChildren();
+    devices.forEach(function (device, id) {
+      var item = document.createElement('li');
+      var revoke = document.createElement('button');
+      revoke.type = 'button';
+      revoke.className = 'danger';
+      revoke.textContent = 'Revoke ' + id.slice(0, 8);
+      revoke.addEventListener('click', async function () {
+        if (revoking.has(id)) return;
+        revoke.disabled = true;
+        revoking.add(id);
+        try {
+          await requestQueue;
+          await CS.del('paired:' + id);
+          devices.delete(id);
+          links.forEach(function (entry) { if (entry.deviceId === id) dropLink(entry); });
+          renderDevices();
+          if (!pairing && !savingPair) pairStart.disabled = devices.size >= 12;
+        } catch (error) {
+          revoke.disabled = false;
+          pairStatus.textContent = 'Could not revoke this controller.';
+        } finally { revoking.delete(id); }
+      });
+      item.appendChild(revoke);
+      list.appendChild(item);
+    });
+  }
+
+  function endPairing(text) {
+    var pending = pairing && pairing.entry;
+    pairing = null;
+    pairApprove.hidden = true;
+    pairCancel.hidden = true;
+    pairStart.disabled = storage !== 'ready' || devices.size >= 12;
+    pairStatus.textContent = text;
+    if (pending && pending.phase === 'pending') refuse(pending, 'pairing');
+  }
+
+  pairStart.addEventListener('click', function () {
+    if (storage !== 'ready' || pairing || savingPair || devices.size >= 12) return;
+    pairing = { code: CS.pairingCode(), expires: Date.now() + 300000, deadline: performance.now() + 300000, attempts: 5, entry: null };
+    pairStart.disabled = true;
+    pairCancel.hidden = false;
+    pairStatus.textContent = 'Code ' + pairing.code + ' · expires in five minutes.';
+  });
+
+  pairCancel.addEventListener('click', function () { endPairing('Pairing canceled.'); });
+
+  pairApprove.addEventListener('click', async function () {
+    if (!validPairing() || !pairing.entry || !pairing.entry.confirmed) return;
+    var entry = pairing.entry;
+    var id = CS.newId();
+    var credential = { secret: CS.randomHex(32) };
+    entry.phase = 'enrolling';
+    savingPair = true;
+    endPairing('Saving controller…');
+    pairStart.disabled = true;
+    try {
+      await CS.set('paired:' + id, credential);
+      devices.set(id, credential);
+      renderDevices();
+      if (!links.has(entry)) {
+        pairStatus.textContent = 'Controller disconnected. Revoke it and generate a new code.';
+        return;
+      }
+      entry.phase = 'new';
+      entry.deadline = performance.now() + 15000;
+      send(entry, { t: 'paired', id: id, secret: credential.secret });
+      pairStatus.textContent = 'Controller paired.';
+    } catch (error) {
+      refuse(entry, 'pairing');
+      pairStatus.textContent = 'Could not save the controller.';
+    } finally {
+      savingPair = false;
+      pairStart.disabled = devices.size >= 12;
+    }
+  });
+
   function dropLink(entry) {
-    if (!links.has(entry)) return;
-    links.delete(entry);
+    if (!links.delete(entry)) return;
+    uploads.delete(entry);
+    var wasLive = entry.phase === 'welcomed';
+    if (pairing && pairing.entry === entry) {
+      endPairing('Controller disconnected. Generate a new code to try again.');
+    }
     try { entry.conn.close(); } catch (e) { /* already closed */ }
+    if (wasLive && power.blankOnLoss && !welcomedCount()) enterStandby();
     broadcastState();
   }
 
   function refuse(entry, reason) {
+    entry.phase = 'refused';
     send(entry, { t: 'refused', reason: reason });
     setTimeout(function () { dropLink(entry); }, 500);
   }
 
+  async function authenticate(entry, msg) {
+    var conn = entry.conn;
+    if (entry.phase === 'new' && msg.t === 'hello') {
+      if (msg.v !== CS.PROTOCOL) { refuse(entry, 'version'); return; }
+      entry.binding = CS.channelBinding(conn, true);
+      entry.phase = 'lookup';
+      var device = CS.validToken(msg.id, 32) ? await CS.get('paired:' + msg.id) : null;
+      if (!links.has(entry) || performance.now() >= entry.deadline) return;
+      if (!device || !CS.validToken(device.secret, 64)) {
+        entry.phase = 'pairing';
+        entry.deadline = performance.now() + 300000;
+        send(entry, { t: 'pair_required' });
+        return;
+      }
+      if (!CS.validToken(msg.nonce, 32)) { refuse(entry, 'authorization'); return; }
+      entry.deviceId = msg.id;
+      entry.challenge = CS.newId();
+      entry.nonce = msg.nonce;
+      entry.phase = 'challenge';
+      send(entry, { t: 'challenge', challenge: entry.challenge });
+    } else if (entry.phase === 'pairing' && msg.t === 'pair') {
+      if (!validPairing() || pairing.entry) { send(entry, { t: 'pair_retry' }); return; }
+      if (typeof msg.code !== 'string' || msg.code !== pairing.code) {
+        pairing.attempts -= 1;
+        if (!pairing.attempts) endPairing('Too many attempts. Generate a new code.');
+        send(entry, { t: 'pair_retry' });
+        return;
+      }
+      var session = pairing;
+      session.entry = entry;
+      entry.phase = 'pending';
+      var check = await CS.pairingCheck(entry.binding);
+      if (pairing !== session || !validPairing() || !links.has(entry)) return;
+      pairStatus.textContent = 'Verify ' + check + ' matches the iPhone. Confirm there first.';
+      send(entry, { t: 'pair_check' });
+    } else if (entry.phase === 'pending' && msg.t === 'pair_confirm') {
+      if (!validPairing() || pairing.entry !== entry) { refuse(entry, 'pairing'); return; }
+      entry.confirmed = true;
+      pairApprove.hidden = false;
+    } else if (entry.phase === 'challenge' && msg.t === 'authenticate') {
+      entry.phase = 'verifying';
+      var device = await CS.get('paired:' + entry.deviceId);
+      var context = [roomId, entry.deviceId, entry.binding, entry.challenge, entry.nonce];
+      if (revoking.has(entry.deviceId) || !device || !await CS.verifyLink(device.secret, msg.proof, 'remote', ...context)) {
+        refuse(entry, 'authorization');
+        return;
+      }
+      var proof = await CS.signLink(device.secret, 'screen', ...context);
+      var saved = await CS.get('paired:' + entry.deviceId);
+      if (!links.has(entry) || revoking.has(entry.deviceId) || !saved
+          || saved.secret !== device.secret || performance.now() >= entry.deadline) return;
+      entry.phase = 'welcomed';
+      entry.lastSeen = performance.now();
+      send(entry, { t: 'welcome', proof: proof, library: library, state: snapshot() });
+      broadcastState();
+      setTimeout(function () {
+        CS.route(conn.peerConnection).then(function (route) { entry.route = route; renderSetup(); });
+      }, 1500);
+    }
+  }
+
   function onHomeConnection(conn) {
-    var entry = { conn: conn, phase: 'new', lastSeen: Date.now() };
+    if (links.size >= 24) {
+      // An idle, unpaired client may wait for a code. Prefer a fresh
+      // handshake over holding every slot for idle clients.
+      var idle = Array.from(links).find(function (entry) { return entry.phase === 'pairing'; });
+      if (idle) dropLink(idle);
+      else { conn.close(); return; }
+    }
+    var entry = { conn: conn, phase: 'new', queued: 0, deadline: performance.now() + 15000 };
     links.add(entry);
     conn.on('close', function () { dropLink(entry); });
     conn.on('error', function () { dropLink(entry); });
     conn.on('data', function (msg) {
-      if (!msg || typeof msg !== 'object') return;
-      entry.lastSeen = Date.now();
-      if (msg.t === 'hello' && entry.phase === 'new') {
-        if (msg.v !== CS.PROTOCOL) { refuse(entry, 'version'); return; }
-        entry.phase = 'welcomed';
-        send(entry, { t: 'welcome', library: library, state: snapshot() });
-        broadcastState();
-        setTimeout(function () {
-          CS.route(conn.peerConnection).then(function (route) { entry.route = route; renderSetup(); });
-        }, 1500);
-      } else if (entry.phase !== 'welcomed') {
-        // Anything else before the hello is ignored.
-      } else if (msg.t === 'ping') {
-        send(entry, { t: 'pong' });
-      } else if (msg.t === 'get_library') {
-        send(entry, { t: 'library', library: library });
-      } else if (msg.t === 'req') {
-        handleRequest(entry, msg);
+      if (!links.has(entry) || !msg || typeof msg !== 'object') return;
+      var now = performance.now();
+      if (entry.phase !== 'welcomed') {
+        if (now >= entry.deadline) { dropLink(entry); return; }
+        authenticate(entry, msg).catch(function () { if (links.has(entry)) refuse(entry, 'authorization'); });
+        return;
+      }
+      if (revoking.has(entry.deviceId)) return;
+      entry.lastSeen = now;
+      if (msg.t === 'ping') send(entry, { t: 'pong' });
+      else if (msg.t === 'get_library') send(entry, { t: 'library', library: library });
+      else if (msg.t === 'req') {
+        if (entry.queued >= 32) { dropLink(entry); return; }
+        entry.queued += 1;
+        requestQueue = requestQueue.then(function () { return handleRequest(entry, msg); })
+          .catch(function () {}).finally(function () { entry.queued -= 1; });
       }
     });
   }
 
-  // A remote pings every 2 seconds. A link silent for 3 beats is dead.
   setInterval(function () {
-    var cutoff = Date.now() - CS.HEARTBEAT_MS * 3;
-    links.forEach(function (e) { if (e.lastSeen < cutoff) dropLink(e); });
+    var now = performance.now();
+    uploads.forEach(function (upload, entry) { if (now - upload.at >= UPLOAD_IDLE_MS) uploads.delete(entry); });
+    if (pairing && !validPairing()) endPairing('Code expired. Generate a new code.');
+    links.forEach(function (entry) {
+      if (entry.phase === 'welcomed' ? now - entry.lastSeen > CS.HEARTBEAT_MS * 3 : now >= entry.deadline) dropLink(entry);
+    });
   }, CS.HEARTBEAT_MS);
 
   // ---- The meeting address (matchmaking) ---------------------------------
   var home = null;
   var homeRetry = null;
+  var homeWatchdog = null;
   var homeBackoff = 1000;
   var idTakenSince = 0;
 
@@ -677,17 +942,34 @@
     homeBackoff = Math.min(homeBackoff * 2, 10000);
   }
 
+  function watchHome(mine) {
+    clearTimeout(homeWatchdog);
+    homeWatchdog = setTimeout(function () {
+      if (mine !== home || signal === 'ready') return;
+      home = null;
+      mine.destroy();
+      setSignal('offline');
+      retryHome();
+    }, 16000);
+  }
+
   function startHome() {
     clearTimeout(homeRetry);
     if (!roomId) return;
     if (home && !home.destroyed) {
-      if (home.disconnected) { try { home.reconnect(); } catch (e) { home.destroy(); home = null; retryHome(); } }
+      if (home.disconnected) {
+        try { home.reconnect(); watchHome(home); }
+        catch (error) { home.destroy(); home = null; retryHome(); }
+      }
       return;
     }
     setSignal('connecting');
-    home = new Peer(roomId, { debug: 0 });
+    home = new Peer(roomId, CS.peerOptions(turn));
     var mine = home;
+    watchHome(mine);
     mine.on('open', function () {
+      if (mine !== home) return;
+      clearTimeout(homeWatchdog);
       homeBackoff = 1000;
       idTakenSince = 0;
       setSignal('ready');
@@ -701,6 +983,7 @@
     mine.on('error', function (e) {
       if (mine !== home) return;
       if (e.type === 'peer-unavailable') return;
+      clearTimeout(homeWatchdog);
       // After a reload the matchmaking service can still hold our own old
       // address for a while, so keep trying. If it is still taken after 90
       // seconds, another screen page is open for this site somewhere.
@@ -720,18 +1003,27 @@
     if (document.hidden) return;
     homeBackoff = 1000;
     startHome();
+    checkPower();
     keepAwake();
   }
   document.addEventListener('visibilitychange', wakeUp);
   window.addEventListener('pageshow', wakeUp);
   window.addEventListener('online', wakeUp);
-  window.addEventListener('offline', function () { setSignal('offline'); });
+  window.addEventListener('offline', function () {
+    setSignal('offline');
+    links.forEach(dropLink);
+    retryHome();
+  });
 
   // Ask the browser to keep the display on. Not every browser allows it,
   // so Setup still says to set Auto-Lock to Never.
+  var wakeLock = null;
+  var wakeRequest = false;
   function keepAwake() {
-    if (!navigator.wakeLock || document.hidden) return;
-    navigator.wakeLock.request('screen').catch(function () {});
+    if (!navigator.wakeLock || document.hidden || wakeRequest || (wakeLock && !wakeLock.released)) return;
+    wakeRequest = true;
+    navigator.wakeLock.request('screen').then(function (lock) { wakeLock = lock; })
+      .catch(function () {}).finally(function () { wakeRequest = false; });
   }
 
   // ---- Setup panel -------------------------------------------------------
@@ -742,7 +1034,7 @@
       : signal === 'connecting' ? 'Getting ready'
       : signal === 'taken' ? 'Another screen is open'
       : 'No internet, retrying';
-    document.getElementById('remote-address').textContent = location.origin + '/remote.html';
+    document.getElementById('remote-address').textContent = new URL('remote.html', document.baseURI).href;
     if (storage === 'loading') return;
     if (storage === 'failed') {
       remotesLine.textContent = 'This browser will not let the page save anything. Turn off Private Browsing and reload.';
@@ -767,10 +1059,11 @@
       : '';
   }
 
-  function openSetup() { setupEl.hidden = false; renderSetup(); }
+  function openSetup() { lastActivity = Date.now(); setupEl.hidden = false; renderSetup(); }
   stage.addEventListener('click', openSetup);
   document.getElementById('setup-close').addEventListener('click', function () {
     setupEl.hidden = true;
+    lastActivity = Date.now();
     fitText();
   });
 
@@ -781,7 +1074,8 @@
   window.addEventListener('orientationchange', function () { setTimeout(fitText, 300); });
 
   // ---- Start -------------------------------------------------------------
-  Promise.all([CS.get('library'), CS.get('settings'), CS.roomId()])
+  Promise.all([CS.get('library'), CS.get('settings'), CS.roomId(), CS.get('display.power'),
+    CS.get('network.turn'), CS.keys('paired:')])
     .then(function (saved) {
       var steps = [];
       library = saved[0];
@@ -789,8 +1083,15 @@
       settings = saved[1] || CS.defaultSettings();
       if (!saved[1]) steps.push(CS.set('settings', settings));
       roomId = saved[2];
-      // Left over from the short lived pairing version; no longer used.
-      steps.push(CS.del('identity'), CS.del('remotes'));
+      if (CS.validPower(saved[3])) power = saved[3];
+      standby = power.blankOnLoss;
+      turn = saved[4];
+      CS.setupRelay(turn);
+      saved[5].forEach(function (key) {
+        steps.push(CS.get(key).then(function (device) {
+          if (device && CS.validToken(device.secret, 64)) devices.set(key.slice(7), device);
+        }));
+      });
       return Promise.all(steps);
     })
     .then(function () {
@@ -798,6 +1099,10 @@
     })
     .then(function () {
       storage = 'ready';
+      pairStart.disabled = devices.size >= 12;
+      if (pairStart.disabled) pairStatus.textContent = 'Revoke a controller before pairing another.';
+      renderDevices();
+      applyBrightness();
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
       warmPictures();
       sweepPictures();

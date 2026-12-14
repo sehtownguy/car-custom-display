@@ -15,8 +15,9 @@ manager, no dependencies to install.
 - `index.html` asks "Screen or Remote?".
 
 The two pages find each other over WebRTC with the free public PeerJS
-matchmaking service. The meeting address comes from the site's own address, so
-two people's copies never cross. There is no pairing code.
+matchmaking service. The site directory determines the meeting address.
+A phone must pair with a six-digit code and confirm a matching verification
+value on both devices before it can control the Screen.
 
 ## Rules for any change
 1. Keep it static. Do not add a build step, a framework, a server, or a
@@ -55,9 +56,10 @@ Remote (what they press):
   Remote page on the computer it is plugged into.
 
 Not supported: a direct Bluetooth or USB cable link from the controller to the
-screen with no internet. The two pages meet over the internet (a phone hotspot
-is enough). Do not promise that. If the owner needs a fully offline setup, tell
-them this version cannot do it.
+screen with no internet. Independent cellular connections can work. Where carrier
+NAT or firewalls block a direct connection, the devices need a reachable
+TURN relay. PeerJS includes shared relays, and the owner can configure their own
+on both devices in Setup.
 
 1. **Fork and clone.**
    ```bash
@@ -81,12 +83,14 @@ them this version cannot do it.
      `https`.
    The address must be `https` and must stay the same on both devices.
 3. **Give the owner their address**, for example
-   `https://your-project.vercel.app`. Tell them to keep it private, because
-   anyone who opens `/remote.html` on that address controls their screen.
+   `https://your-project.vercel.app`. Tell them to keep it private and only
+   approve pairing requests they initiated.
 4. **Tablet steps (tell the owner):** open the address, press Screen. In
    Safari use Share, then Add to Home Screen, and open it from that icon. In
    Settings set Auto-Lock to Never. Tap Show the black screen.
-5. **Phone steps (tell the owner):** open the same address, press Remote. The
+5. **Phone steps (tell the owner):** open the same address, press Remote and
+   use its Home Screen icon if desired. Generate a code on the iPad, enter it
+   on the iPhone, compare the verification value and confirm on both. The
    status line should say "Screen linked". Press a key.
 
 A local copy only works on the same computer, because the browser needs a

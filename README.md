@@ -51,7 +51,7 @@ the steps below yourself.
   macro keypad.
 - A free [GitHub](https://github.com) account and any free static web host
   (Vercel, Netlify, Cloudflare Pages or GitHub Pages) to run your own copy.
-- Internet on both devices. A phone hotspot works.
+- Internet on both devices. Independent cellular plans work when WebRTC can find a direct or relayed route. A shared Wi-Fi network or hotspot is optional.
 
 ## Build your own in 5 steps
 1. **Fork this repo** on GitHub (the Fork button, top right).
@@ -61,8 +61,11 @@ the steps below yourself.
 3. **Open your site on the iPad**, press Screen, then in Safari use Share and
    Add to Home Screen. Open it from the new Home Screen icon. In the iPad
    Settings set Auto-Lock to Never so the screen stays on.
-4. **Open your site on your phone**, press Remote. The status line says
-   "Screen linked" when the two find each other.
+4. **Open the same site on your phone**, press Remote, then add it to the Home
+   Screen if you plan to use it from there. On the iPad, tap **Generate code**.
+   Enter the six digits on the iPhone. Compare the verification value on both
+   screens, then confirm on the iPhone and on the iPad. The iPhone shows
+   **Screen linked** after pairing.
 5. **Press a key.** The picture shows on the iPad. The last key clears it.
 
 Tap the black screen on the iPad any time to get back to its setup layer.
@@ -92,12 +95,9 @@ Number keys only work while the Remote page is open and in front, and when
 you are not in Edit mode. Keys held with Ctrl, Cmd or Alt are ignored.
 
 **What is not supported**
-The Screen and the Remote find each other over the internet and then talk
-directly. A direct Bluetooth link or USB cable from the controller to the
-screen, with no internet at all, does not work in this version. Wired and
-Bluetooth work for the keyboard or keypad and for the display, as above, but
-both devices still need a connection to the internet (a phone hotspot is
-enough).
+The Screen and Remote both need internet access for signaling and WebRTC.
+Bluetooth and USB can connect a keyboard, keypad or monitor as described above.
+An offline Bluetooth or USB connection between the two web apps is unsupported.
 
 ## Host it anywhere
 The app is plain files, so any host that serves static files over `https`
@@ -115,6 +115,28 @@ Use one fixed address for both devices. Each site address has its own Screen,
 so a different address is a different screen. The address must be `https`
 (a plain `http` address will not work, except `localhost` on one computer).
 
+## Prepare a GitHub Pages release
+
+GitHub Free serves Pages from public repositories. Use a repository you administer
+and an account whose other Pages projects you trust. Project paths on the same
+`OWNER.github.io` host share a browser origin. The repository and the deployed
+site files are public. Custom pictures, pairing credentials, and any personal
+TURN login are stored in the browsers and should never be added to the repository.
+
+To prepare the public files locally, run
+`python3 tools/prepare_pages.py /tmp/car-custom-display-pages` with a new
+destination directory. The script stages an allowlist of app files and licenses,
+adds a content security policy to the staged pages, and writes `.nojekyll`.
+It makes no network calls. After publication is approved, place the staged files
+at the root of a dedicated `gh-pages` branch. In the repository's **Settings →
+Pages**, choose **Deploy from a branch**, **gh-pages**, and **/ (root)**. Enable
+**Enforce HTTPS** when available. Later pushes to that branch can update the
+public site.
+
+For a repository named `car-custom-display`, the iPad opens
+`https://OWNER.github.io/car-custom-display/screen.html` and the iPhone opens
+`https://OWNER.github.io/car-custom-display/remote.html`.
+
 ## Make it yours
 On the Remote page, press the sliders button to edit:
 - **Add** a message with the plus button.
@@ -128,18 +150,90 @@ seconds, and "Stay on screen" sets how long a pressed message stays.
 Your messages and pictures are stored on the iPad only. Photos are shrunk
 before they are sent.
 
-## How it works
-Plain HTML, CSS and JavaScript. No server code and no build step. The two
-pages find each other through the free public PeerJS matchmaking service and
-then talk directly (WebRTC). Your pictures never go through anyone's server.
+## Display power
 
-There is no pairing code. Every copy of the site has one Screen, and anyone
-who opens its Remote page controls it. **Keep your copy's address to
-yourself.**
+In the Remote **Setup** tab, set brightness from 0 to 100%, then tap **Save display
+settings**. The dimming schedule uses the iPad's local clock and caps brightness
+at the configured nighttime level. A window may cross midnight. Equal start and
+end times dim all day when enabled.
+
+Standby blacks out the stage and pauses Auto next. A new graphic from a paired
+controller exits standby. The inactivity timer measures time since the last
+graphic sent by a controller or interaction with display controls. Auto next
+does not reset it. With disconnect blanking enabled, the last authorized
+connection dropping also triggers standby. Reconnection keeps the display black
+until you press a graphic or exit standby.
+
+The optional trip timer counts down from **Start trip** and enters standby at
+zero. Set a duration and save it before starting. Restarting the Screen clears
+the running countdown. Brightness and standby affect the page. Actual panel
+brightness, display sleep, and unlocking remain under iPadOS control. Keep the
+Home Screen app foregrounded and the iPad awake. A software wake lock is
+requested when the browser supports it.
+
+## Pairing and connectivity
+
+The site directory determines where the two pages meet in PeerJS. The six-digit
+code expires after five minutes and allows five failed attempts per code across
+all connections. Compare the verification value before confirming. It is
+derived from the encrypted WebRTC channel, so two independently terminated
+channels display different values. After confirmation, the two browsers store a
+random per-controller credential locally and prove possession on each fresh
+connection. The iPad only sends the library or accepts commands after that
+proof. The public site address determines a discoverable signaling room, so
+visitors can attempt to connect or disrupt matchmaking. Pairing controls access
+to commands and local data. In the iPad's setup, tap **Revoke** next to a controller to remove its
+authorization and close its active connection. Keep the site address private.
+Use a trusted HTTPS host and protect browser site data. Clearing that data may
+remove credentials, settings, or messages.
+
+The app is static. PeerJS provides signaling, and WebRTC uses a direct route
+when possible. PeerJS's bundled defaults also include shared TURN relays. Some
+carrier NATs and firewalls prevent direct connections, so those device pairs
+need a reachable TURN relay. The shared defaults have no availability guarantee.
+The Setup route label indicates relay use when the browser exposes that
+information. If the devices work together on one network but repeatedly fail
+over separate cellular connections, configure a reachable TURN service in
+**Optional TURN relay** on both devices. A relay offering TLS over TCP on port
+443 can help on restrictive networks. Use scoped or short-lived credentials
+and enter them on each device. Leaving the relay URL blank restores the PeerJS
+defaults. WebRTC data stays encrypted in transit, including over TURN.
+
+See [PeerJS's NAT and TURN FAQ](https://peerjs.com/client/faq) and
+[MDN's WebRTC protocol guide](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols).
 
 If you use a Mac, the number keys 1 to 8 also press the first eight keys, and
 9, 0 or Backspace clears. This works with a macro keypad too, if its keys
 send number keys.
+
+## Test on an iPad and iPhone
+
+1. Use the same trusted HTTPS URL on both devices. For a shared-network test,
+   this can be a private static HTTPS host reachable by both devices with a
+   certificate they trust. For independent cellular, use a pre-existing HTTPS
+   host you control or approve a deployment first. A Mac's localhost URL only
+   works on that Mac.
+2. Add Screen on the iPad and Remote on the iPhone to their Home Screens.
+   Launch both from their icons, leave the iPad unlocked and foregrounded, and
+   pair them. Press a preset, clear it, and edit a graphic to check the
+   existing workflow.
+3. On the iPhone, save a brightness setting and test standby by pressing a
+   graphic afterward. Set one-minute inactivity and trip timers and check
+   them separately. Try disconnect blanking by taking the iPhone offline.
+4. Turn off Wi-Fi and Personal Hotspot on both devices and verify each still
+   has its own cellular data connection. Check **Screen linked** and the
+   route in Remote **Setup**. Send a graphic, toggle cellular off and on on
+   one device, and verify the link returns without a new code. Repeat with a
+   configured relay if the bundled defaults cannot connect.
+5. Reopen both Home Screen apps to verify credentials and settings persist.
+   Revoke the iPhone from the iPad and verify it stops controlling the screen
+   and asks to pair again.
+
+For local regression testing, serve the repository with
+`python3 -m http.server 8080 --bind 127.0.0.1` and open
+`http://127.0.0.1:8080/tests/browser.html` in desktop Chrome. The tests use
+isolated IndexedDB keys, local signaling, and real WebRTC data channels.
+They do not verify carrier routing, third-party services, or iOS lifecycle behavior.
 
 ## Files
 | File | What it is |

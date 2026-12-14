@@ -146,6 +146,18 @@
     </div>
   </header>
 
+  <section id="pair-panel" class="card" aria-labelledby="pair-title" hidden>
+    <h2 id="pair-title">Pair with the screen</h2>
+    <p id="pair-status" class="hint" role="status"></p>
+    <form id="pair-form" class="row">
+      <label for="pair-code">Six-digit code</label>
+      <input id="pair-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off" required>
+      <button type="submit">Pair</button>
+    </form>
+    <button type="button" id="pair-confirm" hidden>Confirm match</button>
+    <button type="button" id="pair-cancel" hidden>Cancel</button>
+  </section>
+
   <div id="app">
     <div id="layout">
       <section id="view-remote" class="view" aria-label="Remote">
@@ -260,8 +272,43 @@
               <p id="setup-count" class="mini-big">&ndash;</p>
               <h2 id="count-title" class="mini-title">Messages</h2>
               <p class="hint">saved on the screen</p>
+              <p id="paired-id" class="hint" hidden></p>
             </section>
           </div>
+          <section class="card" aria-labelledby="power-title">
+            <h2 id="power-title">Display power</h2>
+            <p class="hint">Brightness applies to the graphic. Times follow the iPad clock.</p>
+            <form id="power-form">
+              <fieldset id="power-fields" class="power-fields" disabled>
+                <label>Brightness (%) <input name="brightness" type="number" min="0" max="100" required></label>
+                <label><input name="night" type="checkbox"> Dim at night</label>
+                <label>Night starts <input name="nightStart" type="time" required></label>
+                <label>Night ends <input name="nightEnd" type="time" required></label>
+                <label>Night brightness (%) <input name="nightBrightness" type="number" min="0" max="100" required></label>
+                <label>Inactivity (minutes, 0 off) <input name="inactivity" type="number" min="0" max="1440" required></label>
+                <label><input name="blankOnLoss" type="checkbox"> Blank when the last controller disconnects</label>
+                <label>Trip duration (minutes, 0 off) <input name="tripMinutes" type="number" min="0" max="1440" required></label>
+                <div class="row">
+                  <button type="submit">Save display settings</button>
+                  <button type="button" id="standby-toggle">Standby</button>
+                  <button type="button" id="trip-toggle">Start trip</button>
+                </div>
+              </fieldset>
+            </form>
+            <p id="power-status" class="hint" role="status"></p>
+            <p id="trip-status" class="hint"></p>
+          </section>
+          <details class="card">
+            <summary>Optional TURN relay</summary>
+            <form id="relay-form" class="power-fields">
+              <p class="hint">Use the same relay on both devices. Leave the URL blank to use PeerJS defaults.</p>
+              <label>TURN URL <input name="url" type="text" placeholder="turns:relay.example:443?transport=tcp" autocapitalize="none" spellcheck="false"></label>
+              <label>Username <input name="username" type="text" autocapitalize="none" autocomplete="off"></label>
+              <label>Password <input name="credential" type="password" autocomplete="off"></label>
+              <button type="submit">Save and reconnect</button>
+              <p id="relay-status" class="hint" role="status"></p>
+            </form>
+          </details>
           <section class="card" aria-labelledby="keys-title">
             <h2 id="keys-title">Keyboard or keypad</h2>
             <p class="hint">Number keys 1 to 8 show the first eight messages. 9, 0 or Backspace clears the screen. The page has to be in front for the keys to reach it.</p>
@@ -288,6 +335,7 @@
 <script>
 (function () {
   'use strict';
+  if (!window.CS || !CS.trustedFrame()) return;
 
   var $ = function (id) { return document.getElementById(id); };
   var linkEl = $('link');
@@ -331,18 +379,56 @@
   var lastHeard = 0;
   var backoff = 1000;
   var route = '';
+  var turn = null;
+  var credential = null;
+  var auth = null;
+  var pairForm = $('pair-form');
+  var pairCode = $('pair-code');
+  var pairStatus = $('pair-status');
+  var pairConfirm = $('pair-confirm');
+
+  function pairUI(text, step) {
+    pairStatus.textContent = text;
+    pairForm.hidden = step !== 'code';
+    pairConfirm.hidden = step !== 'check';
+    $('pair-cancel').hidden = step === 'code';
+  }
+
+  pairForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    if (!auth || auth.phase !== 'code') return;
+    try {
+      conn.send({ t: 'pair', code: pairCode.value });
+      auth.phase = 'submitted';
+      pairCode.value = '';
+      pairUI('Checking the code…', 'waiting');
+    } catch (error) { relinkSoon('The link dropped. Trying again.'); }
+  });
+  pairConfirm.addEventListener('click', function () {
+    if (!auth || auth.phase !== 'check') return;
+    try {
+      conn.send({ t: 'pair_confirm' });
+      auth.phase = 'confirming';
+      pairUI('Confirm the match on the iPad.', 'waiting');
+    } catch (error) { relinkSoon('The link dropped. Trying again.'); }
+  });
+  $('pair-cancel').addEventListener('click', function () { linkHome(); });
+
 
   function setLink(next, text) {
     link = next;
     linkText = text || '';
     linkEl.dataset.tone = next === 'live' ? 'ok' : (next === 'refused' ? 'error' : 'warn');
     linkEl.textContent = next === 'live' ? 'Screen linked'
+      : next === 'pairing' ? 'Pairing required'
       : next === 'connecting' ? 'Linking'
       : next === 'reconnecting' ? 'Looking for the screen'
       : 'Cannot link';
+    $('pair-panel').hidden = next !== 'pairing';
     renderKeys();
     renderSetup();
     renderSettings();
+    renderPower();
   }
 
   // ---- Requests to the screen --------------------------------------------
@@ -398,6 +484,7 @@
     var oldPeer = peer;
     conn = null;
     peer = null;
+    auth = null;
     if (oldConn) { try { oldConn.close(); } catch (e) { /* gone */ } }
     if (oldPeer) { try { oldPeer.destroy(); } catch (e) { /* gone */ } }
   }
@@ -412,6 +499,10 @@
   function applyState(state) {
     if (!state) return;
     settings = state.settings;
+    displayPower = state.power;
+    displayStandby = state.standby;
+    tripDeadline = state.tripRemaining ? Date.now() + state.tripRemaining : 0;
+    renderPower();
     activeId = state.now ? state.now.itemId : '';
     nowInfo = state.now ? { remainingMs: state.now.remainingMs, totalMs: state.now.totalMs, at: Date.now() } : null;
     if (library && state.libraryVersion !== library.version && conn) {
@@ -427,10 +518,68 @@
     if (library && settings) CS.set(CACHE_KEY, { library: library, settings: settings }).catch(function () {});
   }
 
-  function onHomeData(mine, msg) {
-    if (mine !== peer || !msg || typeof msg !== 'object') return;
-    lastHeard = Date.now();
-    if (msg.t === 'welcome') {
+  function sendHello(c, binding) {
+    auth = { phase: 'hello', nonce: CS.newId(), binding: binding };
+    c.send({ t: 'hello', v: CS.PROTOCOL, id: credential && credential.id, nonce: auth.nonce });
+  }
+
+  async function onHomeData(mine, msg) {
+    if (mine !== peer || !msg || typeof msg !== 'object' || !auth) return;
+    var connection = conn;
+    var session = auth;
+    if (msg.t === 'refused' && link !== 'live') {
+      if (msg.reason === 'version') {
+        teardown();
+        setLink('refused', 'The screen and this remote are on different versions. Reload both pages.');
+      } else relinkSoon('Authorization ended. Check pairing on the iPad.');
+      return;
+    }
+    if (link !== 'live') {
+      if (session.phase === 'hello' && msg.t === 'pair_required') {
+        clearTimeout(handshakeTimer);
+        session.phase = 'code';
+        pairUI('Generate a code on the iPad, then enter it here.', 'code');
+        setLink('pairing');
+        handshakeTimer = setTimeout(function () {
+          if (mine === peer) relinkSoon('Pairing session expired.');
+        }, 300000);
+      } else if (session.phase === 'submitted' && msg.t === 'pair_retry') {
+        session.phase = 'code';
+        pairUI('Code unavailable or incorrect. Check the iPad for a valid code.', 'code');
+        pairCode.focus();
+      } else if (session.phase === 'submitted' && msg.t === 'pair_check') {
+        var check = await CS.pairingCheck(session.binding);
+        if (mine !== peer || auth !== session) return;
+        session.phase = 'check';
+        pairUI('Confirm only if ' + check + ' matches the iPad.', 'check');
+      } else if (session.phase === 'confirming' && msg.t === 'paired') {
+        if (!CS.validToken(msg.id, 32) || !CS.validToken(msg.secret, 64)) throw new Error('Invalid credential.');
+        session.phase = 'saving';
+        var paired = { id: msg.id, secret: msg.secret };
+        await CS.set('remote.credential', paired);
+        credential = paired;
+        if (mine !== peer || auth !== session) return;
+        clearTimeout(handshakeTimer);
+        handshakeTimer = setTimeout(function () {
+          if (mine === peer) relinkSoon('Authorization timed out.');
+        }, 15000);
+        setLink('connecting');
+        sendHello(connection, session.binding);
+      } else if (session.phase === 'hello' && msg.t === 'challenge' && credential) {
+        if (!CS.validToken(msg.challenge, 32)) throw new Error('Invalid challenge.');
+        session.context = [roomId, credential.id, session.binding, msg.challenge, session.nonce];
+        session.phase = 'signing';
+        var proof = await CS.signLink(credential.secret, 'remote', ...session.context);
+        if (mine !== peer || auth !== session) return;
+        session.phase = 'proof';
+        connection.send({ t: 'authenticate', proof: proof });
+      } else if (session.phase === 'proof' && msg.t === 'welcome' && credential) {
+        session.phase = 'verifying';
+        if (!await CS.verifyLink(credential.secret, msg.proof, 'screen', ...session.context)) throw new Error('Screen identity could not be verified.');
+        if (mine !== peer || auth !== session) return;
+      } else return;
+      if (session.phase !== 'verifying') return;
+      lastHeard = performance.now();
       clearTimeout(handshakeTimer);
       library = msg.library;
       backoff = 1000;
@@ -441,21 +590,17 @@
       clearInterval(beat);
       beat = setInterval(function () {
         if (mine !== peer) return;
-        if (Date.now() - lastHeard > CS.SILENCE_MS) { relinkSoon('The link went quiet. Trying again.'); return; }
+        if (performance.now() - lastHeard > CS.SILENCE_MS) { relinkSoon('The link went quiet. Trying again.'); return; }
         try { conn.send({ t: 'ping' }); } catch (e) { relinkSoon('The link dropped. Trying again.'); }
       }, CS.HEARTBEAT_MS);
       setTimeout(function () {
         if (mine !== peer || !conn) return;
         CS.route(conn.peerConnection).then(function (r) { route = r; renderSetup(); });
       }, 1500);
-    } else if (msg.t === 'refused') {
-      teardown();
-      setLink('refused', msg.reason === 'version'
-        ? 'The screen and this remote are on different versions. Reload both pages.'
-        : 'The screen turned this remote away. Reload both pages.');
-    } else if (link !== 'live') {
-      // Nothing else counts before the welcome.
-    } else if (msg.t === 'state') {
+      return;
+    }
+    lastHeard = performance.now();
+    if (msg.t === 'state') {
       applyState(msg.state);
     } else if (msg.t === 'library') {
       library = msg.library;
@@ -477,20 +622,29 @@
     teardown();
     if (!roomId) return;
     if (link !== 'reconnecting') setLink('connecting');
-    lastHeard = Date.now();
-    var mine = peer = new Peer({ debug: 0 });
+    lastHeard = performance.now();
+    var mine = peer = new Peer(CS.peerOptions(turn));
     handshakeTimer = setTimeout(function () {
-      if (mine === peer) relinkSoon('No answer from the screen. Is the iPad on, with the screen page open?');
-    }, 8000);
+      if (mine === peer) relinkSoon('No answer from the screen. Check the iPad. If both devices are online, try a TURN relay.');
+    }, 16000);
     mine.on('open', function () {
       if (mine !== peer) return;
       var c = conn = mine.connect(roomId, { reliable: true });
       c.on('open', function () {
-        if (mine === peer) c.send({ t: 'hello', v: CS.PROTOCOL });
+        if (mine !== peer) return;
+        try { sendHello(c, CS.channelBinding(c, false)); }
+        catch (error) { relinkSoon('Could not verify the secure connection.'); }
       });
-      c.on('data', function (msg) { onHomeData(mine, msg); });
+      c.on('data', function (msg) {
+        onHomeData(mine, msg).catch(function () {
+          if (mine === peer) relinkSoon('Could not establish an authorized connection.');
+        });
+      });
       c.on('close', function () { if (mine === peer) relinkSoon('The link closed. Trying again.'); });
       c.on('error', function () { if (mine === peer) relinkSoon('The link dropped. Trying again.'); });
+    });
+    mine.on('disconnected', function () {
+      if (mine === peer && link !== 'live') relinkSoon('Matchmaking connection dropped. Trying again.');
     });
     mine.on('error', function (e) {
       if (mine !== peer) return;
@@ -505,7 +659,7 @@
     if (link === 'reconnecting' || link === 'connecting' || link === 'refused') {
       backoff = 1000;
       linkHome();
-    } else if (link === 'live' && Date.now() - lastHeard > CS.SILENCE_MS) {
+    } else if (link === 'live' && (performance.now() - lastHeard > CS.SILENCE_MS || !conn || !conn.open)) {
       backoff = 1000;
       relinkSoon('Waking the link up.');
     }
@@ -513,6 +667,9 @@
   document.addEventListener('visibilitychange', comeBack);
   window.addEventListener('pageshow', comeBack);
   window.addEventListener('online', comeBack);
+  window.addEventListener('offline', function () {
+    if (roomId) relinkSoon('This phone is offline. Trying again.');
+  });
 
   // ---- Keys --------------------------------------------------------------
   // Send state for a press: idle | in_flight | succeeded | failed.
@@ -741,7 +898,8 @@
   }
 
   document.addEventListener('keydown', function (e) {
-    if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || !library || mode === 'edit') return;
+    if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (link !== 'live' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || !library || mode === 'edit') return;
     if (/^[1-8]$/.test(e.key)) {
       var id = library.order[Number(e.key) - 1];
       if (id) { e.preventDefault(); press(id); }
@@ -945,9 +1103,67 @@
   }
   setInterval(renderNow, 1000);
 
+  var displayPower = null;
+  var displayStandby = false;
+  var tripDeadline = 0;
+  var powerDirty = false;
+  var powerBusy = false;
+  var powerForm = $('power-form');
+  var standbyToggle = $('standby-toggle');
+  var tripToggle = $('trip-toggle');
+
+  function renderTrip() {
+    if (link !== 'live' || !tripDeadline) { $('trip-status').textContent = ''; return; }
+    var seconds = Math.max(0, Math.ceil((tripDeadline - Date.now()) / 1000));
+    $('trip-status').textContent = 'Trip remaining ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  }
+  setInterval(renderTrip, 1000);
+
+  function renderPower() {
+    $('power-fields').disabled = link !== 'live' || !displayPower || powerBusy;
+    standbyToggle.textContent = displayStandby ? 'Exit standby' : 'Standby';
+    tripToggle.textContent = tripDeadline ? 'End trip timer' : 'Start trip';
+    tripToggle.disabled = !tripDeadline && !(displayPower && displayPower.tripMinutes);
+    if (displayPower && !powerDirty) {
+      Object.keys(CS.defaultPower()).forEach(function (key) {
+        var input = powerForm.elements[key];
+        if (input.type === 'checkbox') input.checked = displayPower[key];
+        else input.value = displayPower[key];
+      });
+    }
+    renderTrip();
+  }
+
+  async function displayCommand(op, args) {
+    powerBusy = true;
+    renderPower();
+    $('power-status').textContent = 'Saving…';
+    try {
+      var result = await request(op, args, 2);
+      if (!result.ok) throw new Error(result.error);
+      if (op === 'set_power') powerDirty = false;
+      $('power-status').textContent = op === 'set_power' ? 'Display settings saved.' : 'Applied.';
+    } catch (error) { $('power-status').textContent = error.message; }
+    finally { powerBusy = false; renderPower(); }
+  }
+
+  powerForm.addEventListener('input', function () { powerDirty = true; });
+  powerForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    var next = CS.defaultPower();
+    Object.keys(next).forEach(function (key) {
+      var input = powerForm.elements[key];
+      next[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? input.valueAsNumber : input.value;
+    });
+    displayCommand('set_power', next);
+  });
+  standbyToggle.addEventListener('click', function () { displayCommand('set_standby', { enabled: !displayStandby }); });
+  tripToggle.addEventListener('click', function () { displayCommand('set_trip', { enabled: !tripDeadline }); });
+
   // ---- Setup -------------------------------------------------------------
   function renderSetup() {
     $('setup-link').textContent = link === 'live' ? 'Linked'
+      : link === 'pairing' ? 'Pairing required'
       : link === 'connecting' ? 'Linking'
       : link === 'reconnecting' ? 'Looking'
       : 'No link';
@@ -956,6 +1172,8 @@
       : route === 'internet' ? 'Via the internet. Uses a little data.'
       : route === 'relay' ? 'Via a relay. Uses data.'
       : '';
+    $('paired-id').hidden = link !== 'live' || !credential;
+    $('paired-id').textContent = credential ? 'Controller ' + credential.id.slice(0, 8) : '';
     $('setup-count').textContent = library ? String(library.order.length) : '\u2013';
   }
 
@@ -1366,9 +1584,13 @@
       settings = cache.settings;
     }
   }, function () {}).then(function () {
-    return CS.roomId();
-  }).then(function (id) {
-    roomId = id;
+    return Promise.all([CS.roomId(), CS.get('remote.credential'), CS.get('network.turn')]);
+  }).then(function (saved) {
+    roomId = saved[0];
+    var device = saved[1];
+    if (device && CS.validToken(device.id, 32) && CS.validToken(device.secret, 64)) credential = device;
+    turn = saved[2];
+    CS.setupRelay(turn);
     linkHome();
   }, function () {
     setLink('refused', 'This browser cannot work out the screen address. Open the site with https.');

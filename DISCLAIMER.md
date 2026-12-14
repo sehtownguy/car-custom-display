@@ -30,13 +30,13 @@ By building, hosting, changing or using this project you agree that:
   owner, and you are responsible for having the right to use it. The author
   is not responsible for what you add.
 - **You host your own copy.** The author does not host, run or control your
-  copy and has no access to your messages or pictures. Anyone who knows the
-  address of your copy's Remote page can control your screen, so keep the
-  address private. You are responsible for your own hosting account, its
+  copy and has no access to your messages or pictures. Keep the address of your
+  copy private. Only approve controllers you recognize and revoke devices you
+  no longer control. You are responsible for your own hosting account, its
   costs and its security.
 - **It depends on other services.** Linking the phone and the screen uses a
-  free public matchmaking service (PeerJS) and your hosting provider. These can
-  change, fail or stop at any time. The author is not responsible for them.
+  free public matchmaking service (PeerJS), your hosting provider and,
+  when needed, a relay service. These can change, fail or stop at any time. The author is not responsible for them.
 
 ## No legal advice
 Nothing in this repository is legal advice. If you are unsure whether

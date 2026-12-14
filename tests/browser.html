@@ -1,0 +1,295 @@
+<!doctype html>
+<!-- Copyright (c) 2026 Alpas Made. Personal and noncommercial use only (see LICENSE). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="../">
+<title>Car Custom Display browser tests</title>
+</head>
+<body>
+<pre id="results" role="status">Running…</pre>
+<script>
+'use strict';
+
+// Substitute local signaling only. Application messages travel through actual
+// encrypted, ordered browser WebRTC data channels.
+class DataLink {
+  constructor(pc, realm) {
+    this.realm = realm;
+    this.events = new Map();
+    this.peerConnection = pc;
+  }
+  on(name, fn) { this.events.set(name, fn); }
+  emit(name, value) { this.events.get(name)?.(value); }
+  attach(channel) {
+    this.channel = channel;
+    channel.onopen = () => this.emit('open');
+    channel.onclose = () => this.emit('close');
+    channel.onerror = () => this.emit('error');
+    channel.onmessage = (event) => {
+      this.emit('data', JSON.parse(event.data, (key, value) => {
+        return value?.testBytes ? this.realm.Uint8Array.from(value.testBytes).buffer : value;
+      }));
+    };
+  }
+  get open() { return this.channel?.readyState === 'open'; }
+  send(value) {
+    this.messages.push(value);
+    this.channel.send(JSON.stringify(value, (key, item) => {
+      return Object.prototype.toString.call(item) === '[object ArrayBuffer]'
+        ? { testBytes: Array.from(new Uint8Array(item)) } : item;
+    }));
+  }
+  close() { this.channel?.close(); this.peerConnection.close(); }
+}
+
+const peers = new Map();
+const connections = [];
+window.TestPeer = class {
+  constructor(realm, id) {
+    this.realm = realm;
+    this.events = new Map();
+    this.connections = [];
+    if (typeof id === 'string') {
+      this.id = id;
+      peers.set(id, this);
+    }
+    setTimeout(() => this.events.get('open')?.(), 0);
+  }
+  on(name, fn) { this.events.set(name, fn); }
+  destroy() {
+    this.destroyed = true;
+    if (peers.get(this.id) === this) peers.delete(this.id);
+    this.connections.forEach(link => link.close());
+  }
+  connect(id) {
+    const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+    const remote = new DataLink(a, this.realm), screen = new DataLink(b, peers.get(id)?.realm || window);
+    remote.messages = [];
+    screen.messages = [];
+    this.connections.push(remote);
+    connections.push({ remote, screen });
+    remote.attach(a.createDataChannel('test', { ordered: true }));
+    b.ondatachannel = (event) => screen.attach(event.channel);
+    setTimeout(async () => {
+      const host = peers.get(id);
+      if (!host) { this.events.get('error')?.({ type: 'peer-unavailable' }); return; }
+      host.connections.push(screen);
+      host.events.get('connection')?.(screen);
+      const buffered = [];
+      a.onicecandidate = ({candidate}) => {
+        if (candidate) {
+          if (b.remoteDescription) b.addIceCandidate(candidate).catch(console.error);
+          else buffered.push(candidate);
+        }
+      };
+      b.onicecandidate = ({candidate}) => {
+        if (candidate) a.addIceCandidate(candidate).catch(console.error);
+      };
+      try {
+        await a.setLocalDescription(await a.createOffer());
+        await b.setRemoteDescription(a.localDescription);
+        await Promise.all(buffered.map(candidate => b.addIceCandidate(candidate)));
+        await b.setLocalDescription(await b.createAnswer());
+        await a.setRemoteDescription(b.localDescription);
+      } catch (error) { remote.emit('error', error); }
+    }, 0);
+    return remote;
+  }
+};
+
+const results = document.querySelector('#results');
+const assert = (condition, label) => { if (!condition) throw Error(label); };
+const pass = (label) => { results.textContent += '\nPASS ' + label; };
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+async function wait(test, label) {
+  for (let i = 0; i < 300; i++) {
+    if (test()) return;
+    await sleep(30);
+  }
+  throw Error('Timed out waiting for ' + label);
+}
+
+const errors = [];
+window.databasePrefix = "carscreen-test-" + crypto.randomUUID();
+window.recordError = message => errors.push(message);
+async function device(name, previous) {
+  let html = await fetch(name + '.html').then(response => response.text());
+  html = html.replace(/<script src="vendor\/peerjs\.min\.js"><\/script>/,
+    '<script>window.Peer=class extends parent.TestPeer{constructor(id){super(window,id)}};const openDb=indexedDB.open.bind(indexedDB);indexedDB.open=(name,version)=>openDb(parent.databasePrefix+"-"+name,version);window.clockOffset=0;const realNow=Date.now;Date.now=()=>realNow()+window.clockOffset;window.addEventListener("error",e=>parent.recordError(e.message));window.addEventListener("unhandledrejection",e=>parent.recordError(String(e.reason)));<\/script>');
+  const frame = previous || document.createElement('iframe');
+  frame.srcdoc = html;
+  await new Promise(resolve => { frame.onload = resolve; if (!previous) document.body.append(frame); });
+  return frame;
+}
+
+(async function () {
+  const screenFrame = await device('screen');
+  const remoteFrame = await device('remote');
+  const s = id => screenFrame.contentDocument.getElementById(id);
+  const r = id => remoteFrame.contentDocument.getElementById(id);
+  const status = () => r('link').textContent;
+  const screen = screenFrame.contentWindow;
+  const remote = remoteFrame.contentWindow;
+  const link = () => connections.at(-1);
+  const waitPair = () => wait(() => status() === 'Pairing required', 'pairing prompt');
+  const waitLive = () => wait(() => status() === 'Screen linked', 'authorized link');
+  const code = () => s('pair-status').textContent.match(/\b\d{6}\b/)?.[0];
+  const submitCode = value => {
+    r('pair-code').value = value;
+    r('pair-form').requestSubmit();
+  };
+  const show = () => r('keys').querySelector('button.key').click();
+  const picture = () => !s('image').hidden && !s('stage').classList.contains('pending');
+  const openRemoteSetup = () => remoteFrame.contentDocument.querySelector('[data-tab="setup"]').click();
+  const powerField = name => r('power-form').elements[name];
+  const savePower = () => r('power-form').requestSubmit();
+  await waitPair();
+  link().remote.send({ t: 'get_library' });
+  link().remote.send({ t: 'req', id: remote.CS.newId(), op: 'show', args: { itemId: 'starter-1' } });
+  link().remote.send({ t: 'req', id: remote.CS.newId(), op: 'set_power', args: { ...remote.CS.defaultPower(), brightness: 0 } });
+  link().remote.send({ t: 'req', id: remote.CS.newId(), op: 'set_standby', args: { enabled: true } });
+  await sleep(200);
+  assert(s('stage').style.filter === 'brightness(100%)' && !s('setup').hidden, 'Unauthenticated display setting changed');
+  assert(!picture() && !link().screen.messages.some(msg => ['welcome', 'library', 'res'].includes(msg.t)), 'Unauthenticated link access');
+  pass('unauthorized commands and library reads are ignored');
+
+  s('pair-start').click();
+  const expired = code();
+  screen.clockOffset = 300001;
+  submitCode(expired);
+  await wait(() => !r('pair-form').hidden && r('pair-status').textContent.includes('incorrect'), 'expired code rejected');
+  await wait(() => !s('pair-start').disabled, 'expired code cleared');
+  screen.clockOffset = 0;
+  await waitPair();
+  s('pair-start').click();
+  const wrong = code() === '000000' ? '000001' : '000000';
+  for (let i = 0; i < 5; i++) {
+    submitCode(wrong);
+    await wait(() => !r('pair-form').hidden, 'failed attempt ' + (i + 1));
+  }
+  await wait(() => s('pair-status').textContent.includes('Too many'), 'attempt limit');
+  pass('code expires after five minutes and is disabled after five failures');
+
+  s('pair-start').click();
+  submitCode(code());
+  await wait(() => !r('pair-confirm').hidden, 'connection check');
+  assert(!link().screen.messages.some(msg => msg.t === 'paired'), 'Credential sent before confirmation');
+  const check = r('pair-status').textContent.match(/(?:[0-9a-f]{4} ){3}[0-9a-f]{4}/)[0];
+  assert(s('pair-status').textContent.includes(check), 'Device DTLS checks differ');
+  r('pair-confirm').click();
+  await wait(() => !s('pair-approve').hidden, 'iPad confirmation');
+  s('pair-approve').click();
+  await waitLive();
+  assert(r('keys').querySelectorAll('button').length === 9, 'Expected eight graphics and Clear');
+  pass('confirmed pairing and nine original keys over a real DTLS channel');
+
+  show();
+  await wait(picture, 'first graphic');
+  r('keys').querySelector('.clear').click();
+  await wait(() => s('image').hidden, 'clear graphic');
+  r('edit-toggle').click();
+  r('keys').querySelector('button.key').click();
+  r('ed-label').value = 'Thanks test';
+  const png = await fetch('media/placeholder-2.png').then(response => response.blob());
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([png], 'test.png', { type: 'image/png' }));
+  r('ed-pic-file').files = transfer.files;
+  r('ed-pic-file').dispatchEvent(new Event('change'));
+  await wait(() => !r('ed-save').disabled && r('ed-pic').src.startsWith('blob:'), 'picture processed');
+  r('ed-save').click();
+  await wait(() => r('editor').hidden, 'edit saved');
+  r('edit-done').click();
+  show();
+  await wait(() => picture() && s('image').src.startsWith('blob:'), 'saved graphic displays');
+  pass('show, clear, message editor and custom picture upload');
+
+  openRemoteSetup();
+  assert(screen.CS.stageBrightness({ ...screen.CS.defaultPower(), night: true },
+    new Date(2026, 0, 1, 23)) === 25, 'Overnight cap not applied before midnight');
+  assert(screen.CS.stageBrightness({ ...screen.CS.defaultPower(), night: true },
+    new Date(2026, 0, 2, 7)) === 100, 'Overnight cap not released at end time');
+  powerField('brightness').value = 0;
+  savePower();
+  await wait(() => s('stage').style.filter === 'brightness(0%)' && !r('power-fields').disabled, '0% brightness');
+  powerField('brightness').value = 100;
+  savePower();
+  await wait(() => s('stage').style.filter === 'brightness(100%)' && !r('power-fields').disabled, '100% brightness');
+  powerField('brightness').value = 63;
+  powerField('night').checked = true;
+  powerField('nightStart').value = '00:00';
+  powerField('nightEnd').value = '00:00';
+  powerField('nightBrightness').value = 20;
+  powerField('blankOnLoss').checked = true;
+  powerField('tripMinutes').value = 1;
+  powerField('inactivity').value = 1;
+  savePower();
+  await wait(() => s('stage').style.filter === 'brightness(20%)', 'night brightness');
+  r('standby-toggle').click();
+  await wait(() => r('standby-toggle').textContent === 'Exit standby', 'standby');
+  assert(s('image').hidden && s('setup').hidden, 'Standby is full black');
+  const autoId = remote.CS.newId();
+  link().remote.send({ t: 'req', id: autoId, op: 'set_auto', args: { state: 'on', seconds: 3 } });
+  await wait(() => link().screen.messages.some(msg => msg.t === 'res' && msg.id === autoId && msg.ok), 'Auto next enabled');
+  await sleep(3200);
+  assert(s('image').hidden && s('setup').hidden, 'Auto next exited standby');
+  show();
+  await wait(picture, 'graphic wakes software standby');
+  await wait(() => r('standby-toggle').textContent === 'Standby', 'remote reflects wake');
+  pass('0–100% brightness, overnight boundaries, black standby, paused Auto next and remote wake');
+  const stopAuto = remote.CS.newId();
+  link().remote.send({ t: 'req', id: stopAuto, op: 'set_auto', args: { state: 'off', seconds: 3 } });
+  await wait(() => link().screen.messages.some(msg => msg.t === 'res' && msg.id === stopAuto && msg.ok), 'Auto next disabled');
+
+  r('trip-toggle').click();
+  await wait(() => r('trip-status').textContent.includes('remaining'), 'trip timer');
+  screen.clockOffset = 61000;
+  await wait(() => r('standby-toggle').textContent === 'Exit standby' && !r('trip-status').textContent, 'trip expiry');
+  screen.clockOffset = 0;
+  await waitLive();
+  show();
+  await wait(picture, 'graphic after timer');
+  screen.clockOffset = 61000;
+  await wait(() => r('standby-toggle').textContent === 'Exit standby', 'inactivity timeout');
+  assert(!picture(), 'Inactivity did not blank the graphic');
+  screen.clockOffset = 0;
+  show();
+  await wait(picture, 'graphic after inactivity');
+  link().remote.close();
+  await wait(() => !picture(), 'blank on loss');
+  await waitLive();
+  pass('trip countdown, inactivity timeout, blank on disconnect and automatic reconnect');
+
+  const liveProof = link().remote.messages.find(msg => msg.t === 'authenticate').proof;
+  const deviceId = link().remote.messages.find(msg => msg.t === 'hello').id;
+  const rogue = new TestPeer(window).connect([...peers.keys()][0]);
+  let refusal = false;
+  rogue.on('open', () => rogue.send({ t: 'hello', v: 4, id: deviceId, nonce: remote.CS.newId() }));
+  rogue.on('data', msg => {
+    if (msg.t === 'challenge') rogue.send({ t: 'authenticate', proof: liveProof });
+    if (msg.t === 'refused') refusal = true;
+  });
+  await wait(() => refusal, 'replayed proof rejected');
+  pass('old cryptographic proof cannot establish a new channel');
+
+  await device('remote', remoteFrame);
+  await waitLive();
+  assert(r('keys').querySelector('button.key').getAttribute('aria-label').includes('Thanks test'), 'Edit lost on reload');
+  // Simulate the old screen connection shutting down before replacing the page.
+  [...peers.values()][0].destroy();
+  await device('screen', screenFrame);
+  await waitLive();
+  await wait(() => s('stage').style.filter === 'brightness(20%)', 'screen power settings restored');
+  show();
+  await wait(() => picture() && s('image').src.startsWith('blob:'), 'uploaded graphic survived screen reload');
+  s('stage').click();
+  s('paired-devices').querySelector('button').click();
+  await waitPair();
+  assert(!s('paired-devices').querySelector('button'), 'Revoked device still listed');
+  assert(errors.length === 0, errors.join('\n'));
+  pass('stored credentials reconnect after reload and revocation forces re-pairing');
+  results.textContent += '\nPASS all checks';
+})().catch(error => { results.textContent += '\nFAIL ' + (error.stack || error); });
+</script>
+</body>
+</html>
