@@ -222,22 +222,66 @@
   // order list decides which key it sits on.
   CS.starterLibrary = function () {
     var items = [
-      { label: 'Thanks', text: 'thanks!!!', src: 'media/placeholder-1.png' },
-      { label: 'Sorry', text: 'sorry :3', src: 'media/placeholder-2.png' },
-      { label: 'Let me in', text: 'plz let me in :3', src: 'media/placeholder-3.png' },
-      { label: 'Hello', text: '', src: 'media/placeholder-4.png' },
-      { label: 'Smile', text: '', src: 'media/placeholder-5.png' },
-      { label: 'Hmm', text: '', src: 'media/placeholder-6.png' },
-      { label: 'Chill', text: 'chill', src: 'media/placeholder-7.png' },
-      { label: 'Lights', text: 'check your lights please', src: 'media/placeholder-8.png' },
+      { label: 'Thanks', text: 'thanks!!!', src: 'media/thanks.jpg' },
+      { label: 'Sorry', text: 'sorry :3', src: 'media/sorry.jpg' },
+      { label: 'Let me in', text: 'plz let me in :3', src: 'media/let-me-in.png' },
+      { label: 'Hello', text: '', src: 'media/staring-cat.png' },
+      { label: 'LET ME IN!!!', text: 'LET ME IN!!!', src: 'media/yelling-cat.png' },
+      { label: 'Hmm', text: '', src: 'media/confused-cat.gif' },
+      { label: 'Chill', text: 'chill', src: 'media/bruh-chill.png' },
+      { label: 'Lights', text: 'check your lights please', src: 'media/check-lights.png' },
+      { id: 'starter-watch-it', label: 'Watch it', text: 'Watch it', src: 'media/watch-it.png' },
+      { id: 'starter-scuba-cat', label: 'Scuba Cat', text: '', src: 'media/scuba-cat.gif' },
+      { id: 'starter-sorry-2', label: 'Sorry 2', text: 'Sorry', src: 'media/sorry-2.png' },
+      { id: 'starter-vibing', label: 'Vibing', text: '', src: 'media/vibing.gif' },
     ];
-    var library = { version: 1, order: [], items: {} };
+    var library = { version: 1, starterRevision: 1, order: [], items: {} };
     items.forEach(function (item, i) {
-      var id = 'starter-' + (i + 1);
+      var id = item.id || 'starter-' + (i + 1);
       library.order.push(id);
       library.items[id] = { id: id, label: item.label, text: item.text, picture: { kind: 'url', src: item.src } };
     });
     return library;
+  };
+
+  // Update only the original bundled artwork. Preserve user uploads,
+  // captions, custom key pictures, ordering, and removed starter messages.
+  CS.upgradeStarterPictures = function (library) {
+    if (!library) return CS.starterLibrary();
+    if (library.starterRevision >= 1) return library;
+
+    var defaults = CS.starterLibrary();
+    var items = Object.assign({}, library.items);
+    var order = library.order.slice();
+    function hasLabel(label) {
+      return order.some(function (id) {
+        return items[id] && items[id].label.toLowerCase().trim() === label;
+      });
+    }
+    var changed = false;
+    for (var number = 1; number <= 8; number += 1) {
+      var id = 'starter-' + number;
+      var old = items[id];
+      if (!old || !old.picture || old.picture.kind !== 'url'
+          || old.picture.src !== 'media/placeholder-' + number + '.png') continue;
+      items[id] = Object.assign({}, old, { picture: defaults.items[id].picture });
+      if (number === 5 && old.label === 'Smile' && !old.text) {
+        items[id].label = defaults.items[id].label;
+        items[id].text = defaults.items[id].text;
+      }
+      changed = true;
+    }
+    if (changed) {
+      defaults.order.slice(8).forEach(function (id) {
+        var item = defaults.items[id];
+        if (items[id] || hasLabel(item.label.toLowerCase())) return;
+        items[id] = item;
+        order.push(id);
+      });
+    }
+    return Object.assign({}, library, {
+      version: library.version + (changed ? 1 : 0), starterRevision: 1, order: order, items: items,
+    });
   };
 
   CS.defaultSettings = function () {

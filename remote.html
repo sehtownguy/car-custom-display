@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-Opl3nXHw5PHRPiTNHpho5vOE6bh/AFygJBkwFr1z5Iw='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-ysrKmhlLGSkl9BeqySQ9XMVPC3rofXdLGd7ozXZQ1E8='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -519,6 +519,12 @@
     if (library && settings) CS.set(CACHE_KEY, { library: library, settings: settings }).catch(function () {});
   }
 
+  function readCredential() {
+    return CS.get('remote.credential').then(function (device) {
+      return device && CS.validToken(device.id, 32) && CS.validToken(device.secret, 64) ? device : null;
+    });
+  }
+
   function sendHello(c, binding) {
     auth = { phase: 'hello', nonce: CS.newId(), binding: binding };
     c.send({ t: 'hello', v: CS.PROTOCOL, id: credential && credential.id, nonce: auth.nonce });
@@ -633,8 +639,15 @@
       var c = conn = mine.connect(roomId, { reliable: true });
       c.on('open', function () {
         if (mine !== peer) return;
-        try { sendHello(c, CS.channelBinding(c, false)); }
-        catch (error) { relinkSoon('Could not verify the secure connection.'); }
+        // History can restore a page that was opened before this browser
+        // paired in another tab. Read the stored credential on every link.
+        readCredential().then(function (saved) {
+          if (mine !== peer || c !== conn || !c.open) return;
+          credential = saved;
+          sendHello(c, CS.channelBinding(c, false));
+        }).catch(function () {
+          if (mine === peer) relinkSoon('Could not read the saved controller or verify the connection.');
+        });
       });
       c.on('data', function (msg) {
         onHomeData(mine, msg).catch(function () {
@@ -655,11 +668,18 @@
     });
   }
 
-  function comeBack() {
+  function comeBack(event) {
     if (document.hidden || !roomId) return;
-    if (link === 'reconnecting' || link === 'connecting' || link === 'refused') {
+    if ((event.type === 'pageshow' && event.persisted)
+        || link === 'reconnecting' || link === 'connecting' || link === 'refused') {
       backoff = 1000;
       linkHome();
+    } else if (link === 'pairing' && auth && auth.phase === 'code') {
+      var session = auth;
+      readCredential().then(function (saved) {
+        if (auth === session && session.phase === 'code'
+            && saved && (!credential || saved.id !== credential.id || saved.secret !== credential.secret)) linkHome();
+      }).catch(function () {});
     } else if (link === 'live' && (performance.now() - lastHeard > CS.SILENCE_MS || !conn || !conn.open)) {
       backoff = 1000;
       relinkSoon('Waking the link up.');
@@ -1585,12 +1605,10 @@
       settings = cache.settings;
     }
   }, function () {}).then(function () {
-    return Promise.all([CS.roomId(), CS.get('remote.credential'), CS.get('network.turn')]);
+    return Promise.all([CS.roomId(), CS.get('network.turn')]);
   }).then(function (saved) {
     roomId = saved[0];
-    var device = saved[1];
-    if (device && CS.validToken(device.id, 32) && CS.validToken(device.secret, 64)) credential = device;
-    turn = saved[2];
+    turn = saved[1];
     CS.setupRelay(turn);
     linkHome();
   }, function () {

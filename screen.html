@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-7PZPZggReRDaGoolZhaRQyMiuGVrEHP7lxzLoMDDFbU='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-kx2sZ990U67ydTwHwH9eO5jZoGU/V2GpV+rXsa+a5b8='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -90,7 +90,9 @@
           <button type="button" id="pair-approve" hidden>Confirm match</button>
           <button type="button" id="pair-cancel" hidden>Cancel pairing</button>
         </div>
-        <ul id="paired-devices" aria-label="Paired controllers"></ul>
+        <h3>Saved phones and controllers</h3>
+        <p class="hint">These devices reconnect automatically when you reopen this same Screen app.</p>
+        <ul id="paired-devices" aria-label="Saved phones and controllers"></ul>
       </section>
 
       <div class="pair">
@@ -430,6 +432,7 @@
   // with its id remembered, or not saved at all, even across a reload.
   function commit(next, requestId) {
     next.version = library.version + 1;
+    next.starterRevision = library.starterRevision;
     next.applied = (library.applied || []).concat(requestId).slice(-50);
     return CS.set('library', next).then(function () {
       library = next;
@@ -1079,8 +1082,8 @@
     CS.get('network.turn'), CS.keys('paired:')])
     .then(function (saved) {
       var steps = [];
-      library = saved[0];
-      if (!library) { library = CS.starterLibrary(); steps.push(CS.set('library', library)); }
+      library = CS.upgradeStarterPictures(saved[0]);
+      if (library !== saved[0]) steps.push(CS.set('library', library));
       settings = saved[1] || CS.defaultSettings();
       if (!saved[1]) steps.push(CS.set('settings', settings));
       roomId = saved[2];
