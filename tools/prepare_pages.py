@@ -19,6 +19,18 @@ ASSETS = (
     "vendor/peerjs.min.js",
     "vendor/PEERJS-LICENSE.txt",
     *(f"media/placeholder-{number}.png" for number in range(1, 9)),
+    "media/thanks.jpg",
+    "media/sorry.jpg",
+    "media/let-me-in.png",
+    "media/staring-cat.png",
+    "media/scuba-cat.gif",
+    "media/confused-cat.gif",
+    "media/bruh-chill.png",
+    "media/watch-it.png",
+    "media/yelling-cat.png",
+    "media/check-lights.png",
+    "media/sorry-2.png",
+    "media/vibing.gif",
 )
 
 

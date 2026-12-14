@@ -125,6 +125,9 @@ async function device(name, previous) {
 
 (async function () {
   const screenFrame = await device('screen');
+  const oldRemote = await device('remote');
+  const oldStatus = () => oldRemote.contentDocument.getElementById('link').textContent;
+  await wait(() => oldStatus() === 'Pairing required', 'initial pairing prompt in the older tab');
   const remoteFrame = await device('remote');
   const s = id => screenFrame.contentDocument.getElementById(id);
   const r = id => remoteFrame.contentDocument.getElementById(id);
@@ -181,8 +184,8 @@ async function device(name, previous) {
   await wait(() => !s('pair-approve').hidden, 'iPad confirmation');
   s('pair-approve').click();
   await waitLive();
-  assert(r('keys').querySelectorAll('button').length === 9, 'Expected eight graphics and Clear');
-  pass('confirmed pairing and nine original keys over a real DTLS channel');
+  assert(r('keys').querySelectorAll('button').length === 13, 'Expected twelve graphics and Clear');
+  pass('confirmed pairing and the new default keys over a real DTLS channel');
 
   show();
   await wait(picture, 'first graphic');
@@ -271,6 +274,13 @@ async function device(name, previous) {
   });
   await wait(() => refusal, 'replayed proof rejected');
   pass('old cryptographic proof cannot establish a new channel');
+
+  // The old tab was already on the pairing screen before the other tab
+  // enrolled. Restoring it from history must reload the saved credential.
+  oldRemote.contentWindow.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  await wait(() => oldStatus() === 'Screen linked', 'history tab reused stored pairing');
+  oldRemote.remove();
+  pass('a restored older tab reuses the credential saved in this browser');
 
   await device('remote', remoteFrame);
   await waitLive();
