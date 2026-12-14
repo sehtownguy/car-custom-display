@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-ysrKmhlLGSkl9BeqySQ9XMVPC3rofXdLGd7ozXZQ1E8='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-PY3kuQ1AQp8Vk1+qDUQFEtSclyt2WcLge1uNu1wX2vU='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -278,7 +278,7 @@
           </div>
           <section class="card" aria-labelledby="power-title">
             <h2 id="power-title">Display power</h2>
-            <p class="hint">Brightness applies to the graphic. Times follow the iPad clock.</p>
+            <p class="hint">Brightness applies to the graphic. Idle dimming keeps the display active. Times follow the iPad clock.</p>
             <form id="power-form">
               <fieldset id="power-fields" class="power-fields" disabled>
                 <label>Brightness (%) <input name="brightness" type="number" min="0" max="100" required></label>
@@ -286,7 +286,9 @@
                 <label>Night starts <input name="nightStart" type="time" required></label>
                 <label>Night ends <input name="nightEnd" type="time" required></label>
                 <label>Night brightness (%) <input name="nightBrightness" type="number" min="0" max="100" required></label>
-                <label>Inactivity (minutes, 0 off) <input name="inactivity" type="number" min="0" max="1440" required></label>
+                <label>Dim after (minutes, 0 off) <input name="idleDimAfter" type="number" min="0" max="1440" required></label>
+                <label>Idle brightness (%) <input name="idleBrightness" type="number" min="0" max="100" required></label>
+                <label>Black standby after (minutes, 0 off) <input name="inactivity" type="number" min="0" max="1440" required></label>
                 <label><input name="blankOnLoss" type="checkbox"> Blank when the last controller disconnects</label>
                 <label>Trip duration (minutes, 0 off) <input name="tripMinutes" type="number" min="0" max="1440" required></label>
                 <div class="row">
@@ -500,7 +502,7 @@
   function applyState(state) {
     if (!state) return;
     settings = state.settings;
-    displayPower = state.power;
+    displayPower = state.power ? Object.assign(CS.defaultPower(), state.power) : null;
     displayStandby = state.standby;
     tripDeadline = state.tripRemaining ? Date.now() + state.tripRemaining : 0;
     renderPower();

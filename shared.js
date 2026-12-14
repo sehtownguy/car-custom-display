@@ -193,24 +193,30 @@
 
   CS.defaultPower = function () {
     return { brightness: 100, night: false, nightStart: '20:00', nightEnd: '07:00',
-      nightBrightness: 25, inactivity: 0, blankOnLoss: false, tripMinutes: 0 };
+      nightBrightness: 25, idleDimAfter: 0, idleBrightness: 15,
+      inactivity: 0, blankOnLoss: false, tripMinutes: 0 };
   };
 
   CS.validPower = function (power) {
     function whole(value, max) { return Number.isInteger(value) && value >= 0 && value <= max; }
     function time(value) { return typeof value === 'string' && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value); }
     return power && whole(power.brightness, 100) && whole(power.nightBrightness, 100)
+      && whole(power.idleDimAfter, 1440) && whole(power.idleBrightness, 100)
       && whole(power.inactivity, 1440) && whole(power.tripMinutes, 1440)
       && typeof power.night === 'boolean' && typeof power.blankOnLoss === 'boolean'
       && time(power.nightStart) && time(power.nightEnd);
   };
 
-  CS.stageBrightness = function (power, now) {
+  CS.stageBrightness = function (power, now, idleMs) {
     var time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
     var night = power.nightStart < power.nightEnd
       ? time >= power.nightStart && time < power.nightEnd
       : time >= power.nightStart || time < power.nightEnd;
-    return power.night && night ? Math.min(power.brightness, power.nightBrightness) : power.brightness;
+    var brightness = power.night && night ? Math.min(power.brightness, power.nightBrightness) : power.brightness;
+    if (power.idleDimAfter > 0 && idleMs >= power.idleDimAfter * 60000) {
+      brightness = Math.min(brightness, power.idleBrightness);
+    }
+    return brightness;
   };
 
   CS.validSeconds = function (n, min) {
@@ -234,8 +240,10 @@
       { id: 'starter-scuba-cat', label: 'Scuba Cat', text: '', src: 'media/scuba-cat.gif' },
       { id: 'starter-sorry-2', label: 'Sorry 2', text: 'Sorry', src: 'media/sorry-2.png' },
       { id: 'starter-vibing', label: 'Vibing', text: '', src: 'media/vibing.gif' },
+      { id: 'starter-christmas-cat', label: 'Christmas Cat', text: '', src: 'media/christmas-cat.gif' },
+      { id: 'starter-merry-xmas', label: 'Merry Xmas', text: '', src: 'media/merry-xmas.gif' },
     ];
-    var library = { version: 1, starterRevision: 1, order: [], items: {} };
+    var library = { version: 1, starterRevision: 2, order: [], items: {} };
     items.forEach(function (item, i) {
       var id = item.id || 'starter-' + (i + 1);
       library.order.push(id);
@@ -248,7 +256,7 @@
   // captions, custom key pictures, ordering, and removed starter messages.
   CS.upgradeStarterPictures = function (library) {
     if (!library) return CS.starterLibrary();
-    if (library.starterRevision >= 1) return library;
+    if (library.starterRevision >= 2) return library;
 
     var defaults = CS.starterLibrary();
     var items = Object.assign({}, library.items);
@@ -259,7 +267,7 @@
       });
     }
     var changed = false;
-    for (var number = 1; number <= 8; number += 1) {
+    for (var number = 1; !(library.starterRevision >= 1) && number <= 8; number += 1) {
       var id = 'starter-' + number;
       var old = items[id];
       if (!old || !old.picture || old.picture.kind !== 'url'
@@ -271,16 +279,17 @@
       }
       changed = true;
     }
-    if (changed) {
-      defaults.order.slice(8).forEach(function (id) {
-        var item = defaults.items[id];
-        if (items[id] || hasLabel(item.label.toLowerCase())) return;
-        items[id] = item;
-        order.push(id);
-      });
-    }
+    var christmasId = 'starter-christmas-cat';
+    var firstNewItem = changed ? 8 : defaults.order.indexOf(christmasId);
+    defaults.order.slice(firstNewItem).forEach(function (id) {
+      var item = defaults.items[id];
+      if (items[id] || hasLabel(item.label.toLowerCase())) return;
+      items[id] = item;
+      order.push(id);
+      changed = true;
+    });
     return Object.assign({}, library, {
-      version: library.version + (changed ? 1 : 0), starterRevision: 1, order: order, items: items,
+      version: library.version + (changed ? 1 : 0), starterRevision: 2, order: order, items: items,
     });
   };
 

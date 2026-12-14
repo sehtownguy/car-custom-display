@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-kx2sZ990U67ydTwHwH9eO5jZoGU/V2GpV+rXsa+a5b8='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-BKswEWpiIwzNrQkmiAHiYkA80vZbhPTlOaQnFWOf1ww='; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; connect-src 'self' https://0.peerjs.com wss://0.peerjs.com; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -126,6 +126,7 @@
         <h2 id="ready-title">Before you go</h2>
         <p id="route-line" class="hint"></p>
         <p id="home-hint" class="hint warn" hidden>Add this page to the Home Screen (Share, then Add to Home Screen) and open it from there. A Home Screen app keeps its own saved messages, separate from Safari.</p>
+        <p class="hint" id="wake-status" role="status"></p>
         <p class="hint">Set Auto-Lock to Never in Settings so the iPad stays on. Tap the black screen any time to come back here.</p>
         <button type="button" class="primary wide" id="setup-close">Show the black screen</button>
       </section>
@@ -381,7 +382,15 @@
   }
 
   function applyBrightness() {
-    stage.style.filter = 'brightness(' + CS.stageBrightness(power, new Date()) + '%)';
+    var now = Date.now();
+    var idleMs = setupEl.hidden ? now - lastActivity : 0;
+    var filter = 'brightness(' + CS.stageBrightness(power, new Date(now), idleMs) + '%)';
+    if (stage.style.filter !== filter) stage.style.filter = filter;
+  }
+
+  function recordActivity() {
+    lastActivity = Date.now();
+    applyBrightness();
   }
 
   function enterStandby() {
@@ -594,15 +603,16 @@
       var itemId = String(args.itemId || '');
       if (!Object.prototype.hasOwnProperty.call(library.items, itemId)) return fail('That message is no longer on the screen.');
       standby = false;
-      lastActivity = Date.now();
+      recordActivity();
       return showItem(itemId).then(scheduleAuto);
     }
     if (op === 'set_power') {
-      if (!CS.validPower(args)) return fail('Check the display settings.');
-      return CS.set('display.power', args).then(function () {
-        power = args;
-        lastActivity = Date.now();
-        applyBrightness();
+      // A phone with the previous version can still save the original settings.
+      var nextPower = Object.assign({ idleDimAfter: power.idleDimAfter, idleBrightness: power.idleBrightness }, args);
+      if (!CS.validPower(nextPower)) return fail('Check the display settings.');
+      return CS.set('display.power', nextPower).then(function () {
+        power = nextPower;
+        recordActivity();
       });
     }
     if (op === 'set_standby') {
@@ -610,7 +620,7 @@
       if (args.enabled) enterStandby();
       else {
         standby = false;
-        lastActivity = Date.now();
+        recordActivity();
         scheduleAuto();
       }
       return Promise.resolve();
@@ -1023,11 +1033,23 @@
   // so Setup still says to set Auto-Lock to Never.
   var wakeLock = null;
   var wakeRequest = false;
+  var wakeStatus = document.getElementById('wake-status');
   function keepAwake() {
-    if (!navigator.wakeLock || document.hidden || wakeRequest || (wakeLock && !wakeLock.released)) return;
+    if (!navigator.wakeLock) {
+      wakeStatus.textContent = 'Automatic keep-awake is unavailable in this browser.';
+      return;
+    }
+    if (document.hidden || wakeRequest || (wakeLock && !wakeLock.released)) return;
     wakeRequest = true;
-    navigator.wakeLock.request('screen').then(function (lock) { wakeLock = lock; })
-      .catch(function () {}).finally(function () { wakeRequest = false; });
+    navigator.wakeLock.request('screen').then(function (lock) {
+      wakeLock = lock;
+      if (!lock.released) wakeStatus.textContent = 'Keep-awake is active.';
+      lock.addEventListener('release', function () {
+        if (wakeLock === lock) wakeStatus.textContent = 'Keep-awake was released.';
+      });
+    }).catch(function () {
+      wakeStatus.textContent = 'The iPad did not grant keep-awake.';
+    }).finally(function () { wakeRequest = false; });
   }
 
   // ---- Setup panel -------------------------------------------------------
@@ -1063,11 +1085,17 @@
       : '';
   }
 
-  function openSetup() { lastActivity = Date.now(); setupEl.hidden = false; renderSetup(); }
+  function openSetup() {
+    setupEl.hidden = false;
+    recordActivity();
+    keepAwake();
+    renderSetup();
+  }
   stage.addEventListener('click', openSetup);
   document.getElementById('setup-close').addEventListener('click', function () {
     setupEl.hidden = true;
-    lastActivity = Date.now();
+    recordActivity();
+    keepAwake();
     fitText();
   });
 
@@ -1087,7 +1115,8 @@
       settings = saved[1] || CS.defaultSettings();
       if (!saved[1]) steps.push(CS.set('settings', settings));
       roomId = saved[2];
-      if (CS.validPower(saved[3])) power = saved[3];
+      var savedPower = Object.assign(CS.defaultPower(), saved[3]);
+      if (CS.validPower(savedPower)) power = savedPower;
       standby = power.blankOnLoss;
       turn = saved[4];
       CS.setupRelay(turn);
