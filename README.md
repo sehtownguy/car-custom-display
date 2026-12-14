@@ -157,8 +157,8 @@ before they are sent.
 
 ## Display power
 
-Set **Dim after** and **Idle brightness** in the Remote's **Setup** tab to dim an
-idle graphic while the Screen stays awake. Set **Black standby after** to zero
+Set **Dim after** and **Idle brightness** in the Remote's **Setup** tab to dim after
+a graphic clears while the Screen stays awake. Set **Black standby after** to zero
 if you want dimming without automatic black standby. An authorized graphic or a
 tap on the Screen resets idle dimming. The night setting still limits brightness.
 The iPad's Screen shows whether its browser granted keep-awake.

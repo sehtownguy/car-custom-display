@@ -349,6 +349,7 @@
     seq += 1;
     lastAutoId = itemId;
     current = { itemId: itemId, expiresAt: Date.now() + seconds * 1000, totalMs: seconds * 1000 };
+    applyBrightness();
     return draw(item, seconds);
   }
 
@@ -382,7 +383,8 @@
 
   function applyBrightness() {
     var now = Date.now();
-    var idleMs = setupEl.hidden ? now - lastActivity : 0;
+    var showing = current && now < current.expiresAt;
+    var idleMs = setupEl.hidden && !showing ? now - lastActivity : 0;
     var filter = 'brightness(' + CS.stageBrightness(power, new Date(now), idleMs) + '%)';
     if (stage.style.filter !== filter) stage.style.filter = filter;
   }
