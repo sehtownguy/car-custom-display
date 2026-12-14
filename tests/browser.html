@@ -184,7 +184,7 @@ async function device(name, previous) {
   await wait(() => !s('pair-approve').hidden, 'iPad confirmation');
   s('pair-approve').click();
   await waitLive();
-  assert(r('keys').querySelectorAll('button').length === 13, 'Expected twelve graphics and Clear');
+  assert(r('keys').querySelectorAll('button').length === 15, 'Expected fourteen graphics and Clear');
   pass('confirmed pairing and the new default keys over a real DTLS channel');
 
   show();
@@ -218,6 +218,24 @@ async function device(name, previous) {
   powerField('brightness').value = 100;
   savePower();
   await wait(() => s('stage').style.filter === 'brightness(100%)' && !r('power-fields').disabled, '100% brightness');
+  const longerDisplay = remote.CS.newId();
+  link().remote.send({ t: 'req', id: longerDisplay, op: 'set_seconds', args: { seconds: 180 } });
+  await wait(() => link().screen.messages.some(msg => msg.t === 'res' && msg.id === longerDisplay && msg.ok), 'longer display time saved');
+  powerField('idleDimAfter').value = 1;
+  powerField('idleBrightness').value = 15;
+  savePower();
+  await wait(() => !r('power-fields').disabled, 'idle dimming saved');
+  const startIdle = remote.CS.newId();
+  link().remote.send({ t: 'req', id: startIdle, op: 'show', args: { itemId: 'starter-1' } });
+  await wait(() => link().screen.messages.some(msg => msg.t === 'res' && msg.id === startIdle && msg.ok), 'graphic before idle dimming');
+  screen.clockOffset = 61000;
+  await wait(() => s('stage').style.filter === 'brightness(15%)', 'idle dimming');
+  assert(picture() && r('standby-toggle').textContent === 'Standby', 'idling must not blank or enter standby');
+  show();
+  await wait(() => picture() && s('stage').style.filter === 'brightness(100%)', 'new command restores brightness');
+  screen.clockOffset = 0;
+  powerField('idleDimAfter').value = 0;
+  pass('idle dimming keeps graphic visible and a new graphic restores brightness');
   powerField('brightness').value = 63;
   powerField('night').checked = true;
   powerField('nightStart').value = '00:00';

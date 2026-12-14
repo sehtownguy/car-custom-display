@@ -150,7 +150,19 @@ seconds, and "Stay on screen" sets how long a pressed message stays.
 Your messages and pictures are stored on the iPad only. Photos are shrunk
 before they are sent.
 
+## Christmas presets
+
+- **Christmas Cat** uses the [Christmas Intensifies GIF shared on Pinterest](https://www.pinterest.com/pin/cute-cat-celebrating-christmas--25966135340245450/).
+- **Merry Xmas** uses the [Merry Xmas Cat GIF on Tenor](https://tenor.com/view/merry-xmas-christmas-cat-gif-7767063256645095863).
+
 ## Display power
+
+Set **Dim after** and **Idle brightness** in the Remote's **Setup** tab to dim an
+idle graphic while the Screen stays awake. Set **Black standby after** to zero
+if you want dimming without automatic black standby. An authorized graphic or a
+tap on the Screen resets idle dimming. The night setting still limits brightness.
+The iPad's Screen shows whether its browser granted keep-awake.
+
 
 In the Remote **Setup** tab, set brightness from 0 to 100%, then tap **Save display
 settings**. The dimming schedule uses the iPad's local clock and caps brightness

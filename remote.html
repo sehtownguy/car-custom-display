@@ -277,7 +277,7 @@
           </div>
           <section class="card" aria-labelledby="power-title">
             <h2 id="power-title">Display power</h2>
-            <p class="hint">Brightness applies to the graphic. Times follow the iPad clock.</p>
+            <p class="hint">Brightness applies to the graphic. Idle dimming keeps the display active. Times follow the iPad clock.</p>
             <form id="power-form">
               <fieldset id="power-fields" class="power-fields" disabled>
                 <label>Brightness (%) <input name="brightness" type="number" min="0" max="100" required></label>
@@ -285,7 +285,9 @@
                 <label>Night starts <input name="nightStart" type="time" required></label>
                 <label>Night ends <input name="nightEnd" type="time" required></label>
                 <label>Night brightness (%) <input name="nightBrightness" type="number" min="0" max="100" required></label>
-                <label>Inactivity (minutes, 0 off) <input name="inactivity" type="number" min="0" max="1440" required></label>
+                <label>Dim after (minutes, 0 off) <input name="idleDimAfter" type="number" min="0" max="1440" required></label>
+                <label>Idle brightness (%) <input name="idleBrightness" type="number" min="0" max="100" required></label>
+                <label>Black standby after (minutes, 0 off) <input name="inactivity" type="number" min="0" max="1440" required></label>
                 <label><input name="blankOnLoss" type="checkbox"> Blank when the last controller disconnects</label>
                 <label>Trip duration (minutes, 0 off) <input name="tripMinutes" type="number" min="0" max="1440" required></label>
                 <div class="row">
@@ -499,7 +501,7 @@
   function applyState(state) {
     if (!state) return;
     settings = state.settings;
-    displayPower = state.power;
+    displayPower = state.power ? Object.assign(CS.defaultPower(), state.power) : null;
     displayStandby = state.standby;
     tripDeadline = state.tripRemaining ? Date.now() + state.tripRemaining : 0;
     renderPower();

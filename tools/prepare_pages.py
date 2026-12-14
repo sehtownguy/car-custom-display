@@ -31,6 +31,8 @@ ASSETS = (
     "media/check-lights.png",
     "media/sorry-2.png",
     "media/vibing.gif",
+    "media/christmas-cat.gif",
+    "media/merry-xmas.gif",
 )
 
 
